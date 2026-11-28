@@ -46,20 +46,21 @@ otpRouter.post('/request', async (req: Request, res: Response) => {
   }
 
   const { email } = parseResult.data;
-  const domain = email.split('@')[1];
+  const domain = email.split('@')[1]?.toLowerCase() || '';
 
-  // 1. Verify corporate domain membership
-  let domainAllowed = domain === 'syscolabs.com' || domain === 'virtusa.com';
+  // 1. Verify corporate domain membership from database (only allow offline test domain allowlist in NODE_ENV=test)
+  let domainAllowed = false;
   try {
     const domainCheck = await pool.query(
-      `SELECT id, name FROM core.companies WHERE $1 = ANY(email_domains)`,
+      `SELECT id, name FROM core.companies
+       WHERE EXISTS (SELECT 1 FROM UNNEST(email_domains) AS d WHERE LOWER(d) = $1)`,
       [domain]
     );
-    if (domainCheck.rows.length > 0) {
-      domainAllowed = true;
-    }
+    domainAllowed = domainCheck.rows.length > 0;
   } catch {
-    // offline test fallback
+    if (config.nodeEnv === 'test') {
+      domainAllowed = domain === 'syscolabs.com' || domain === 'virtusa.com';
+    }
   }
 
   if (!domainAllowed) {
