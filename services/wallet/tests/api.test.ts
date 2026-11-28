@@ -1,6 +1,8 @@
 import request from 'supertest';
+import jwt from 'jsonwebtoken';
 import { app } from '../src/index';
 import { pool } from '../src/db/pool';
+import { JWT_SECRET } from '../src/middleware/auth';
 
 describe('Wallet & Carbon Service HTTP Endpoints', () => {
   afterAll(async () => {
@@ -98,6 +100,60 @@ describe('Wallet & Carbon Service HTTP Endpoints', () => {
         0
       );
       expect(sumShares).toBe(40000);
+    });
+  });
+
+  describe('Wallet Auth & RBAC Enforcement', () => {
+    const signTestJwt = (userId: number, role: 'employee' | 'driver' | 'admin' | 'policymaker' = 'employee') =>
+      jwt.sign({ sub: String(userId), userId, email: `u${userId}@syscolabs.com`, role, companyId: 1 }, JWT_SECRET, {
+        expiresIn: '1h',
+      });
+
+    it('rejects unauthenticated requests to /wallet/settle-trip with 401', async () => {
+      const res = await request(app).post('/wallet/settle-trip').send({});
+      expect(res.status).toBe(401);
+      expect(res.body.error.code).toBe('UNAUTHORIZED');
+    });
+
+    it('rejects non-admin POST /wallet/settle-trip with 403 FORBIDDEN', async () => {
+      const token = signTestJwt(25, 'employee');
+      const res = await request(app)
+        .post('/wallet/settle-trip')
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          tripId: 1,
+          driverUserId: 10,
+          passengerSplits: [{ userId: 25, shareMinor: 50000 }],
+        });
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('FORBIDDEN');
+    });
+
+    it('rejects non-admin cross-user POST /wallet/topup with 403 FORBIDDEN', async () => {
+      const token = signTestJwt(25, 'employee');
+      const res = await request(app)
+        .post('/wallet/topup')
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          targetUserId: 99,
+          amountMinor: 50000,
+          idempotencyKey: 'topup-cross-user-check',
+        });
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('FORBIDDEN');
+    });
+
+    it('rejects negative or excessive topup amount with 400 VALIDATION_ERROR', async () => {
+      const token = signTestJwt(25, 'employee');
+      const res = await request(app)
+        .post('/wallet/topup')
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          amountMinor: 50_000_000,
+          idempotencyKey: 'topup-limit-check',
+        });
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('VALIDATION_ERROR');
     });
   });
 });

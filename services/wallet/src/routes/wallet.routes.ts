@@ -23,7 +23,11 @@ walletRouter.get('/balance', requireAuth, async (req: Request, res: Response) =>
       return;
     }
     res.status(500).json({
-      error: { code: 'INTERNAL_ERROR', message: err.message, details: {} },
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: process.env.NODE_ENV === 'production' ? 'Failed to fetch wallet balance' : err.message,
+        details: {},
+      },
     });
   }
 });
@@ -35,8 +39,8 @@ walletRouter.get('/balance', requireAuth, async (req: Request, res: Response) =>
 walletRouter.get('/transactions', requireAuth, async (req: Request, res: Response) => {
   try {
     const userId = req.user!.userId;
-    const limit = Math.min(100, parseInt(req.query.limit as string || '20', 10));
-    const offset = Math.max(0, parseInt(req.query.offset as string || '0', 10));
+    const limit = Math.min(100, Math.max(1, parseInt((req.query.limit as string) || '20', 10) || 20));
+    const offset = Math.max(0, parseInt((req.query.offset as string) || '0', 10) || 0);
 
     const account = await ledgerService.getOrCreateAccount('user', userId, 'LKR');
     const history = await ledgerService.getTransactionHistory(account.id, limit, offset);
@@ -52,20 +56,28 @@ walletRouter.get('/transactions', requireAuth, async (req: Request, res: Respons
     });
   } catch (err: any) {
     res.status(500).json({
-      error: { code: 'INTERNAL_ERROR', message: err.message, details: {} },
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: process.env.NODE_ENV === 'production' ? 'Failed to load transactions' : err.message,
+        details: {},
+      },
     });
   }
 });
 
 /**
  * POST /wallet/topup
- * Simulated top-up endpoint for employer subsidy or development credit.
+ * Top-up endpoint for employer subsidy or authenticated wallet credit.
  */
 walletRouter.post('/topup', requireAuth, async (req: Request, res: Response) => {
   try {
     const schema = z.object({
       targetUserId: z.number().int().positive().optional(),
-      amountMinor: z.number().int().positive('Amount must be positive integer minor units (LKR cents)'),
+      amountMinor: z
+        .number()
+        .int()
+        .positive('Amount must be positive integer minor units (LKR cents)')
+        .max(10_000_000, 'Single top-up cannot exceed LKR 100,000'),
       idempotencyKey: z.string().min(8),
     });
 
@@ -113,7 +125,11 @@ walletRouter.post('/topup', requireAuth, async (req: Request, res: Response) => 
       return;
     }
     res.status(500).json({
-      error: { code: 'INTERNAL_ERROR', message: err.message, details: {} },
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: process.env.NODE_ENV === 'production' ? 'Failed to top up wallet' : err.message,
+        details: {},
+      },
     });
   }
 });
@@ -121,9 +137,9 @@ walletRouter.post('/topup', requireAuth, async (req: Request, res: Response) => 
 /**
  * POST /wallet/settle-trip
  * Executes atomic double-entry settlement for a completed carpool trip.
- * Debits all passenger wallets and credits the driver's wallet.
+ * Restricted to admins / fleet settlement operators to prevent arbitrary wallet debits.
  */
-walletRouter.post('/settle-trip', requireAuth, async (req: Request, res: Response) => {
+walletRouter.post('/settle-trip', requireAuth, requireRole(['admin']), async (req: Request, res: Response) => {
   try {
     const schema = z.object({
       tripId: z.number().int().positive(),
@@ -150,7 +166,7 @@ walletRouter.post('/settle-trip', requireAuth, async (req: Request, res: Respons
         txnId: result.txnId,
         totalSettledMinor: result.totalSettledMinor,
         totalSettledLkr: Number((result.totalSettledMinor / 100).toFixed(2)),
-        entriesCount: result.entries.length,
+      entriesCount: result.entries.length,
       },
     });
   } catch (err: any) {
@@ -167,7 +183,11 @@ walletRouter.post('/settle-trip', requireAuth, async (req: Request, res: Respons
       return;
     }
     res.status(500).json({
-      error: { code: 'INTERNAL_ERROR', message: err.message, details: {} },
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: process.env.NODE_ENV === 'production' ? 'Failed to settle trip' : err.message,
+        details: {},
+      },
     });
   }
 });
