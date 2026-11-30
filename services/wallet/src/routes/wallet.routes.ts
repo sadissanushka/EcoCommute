@@ -13,8 +13,11 @@ const ledgerService = new LedgerService();
 walletRouter.get('/balance', requireAuth, async (req: Request, res: Response) => {
   try {
     const userId = req.user!.userId;
-    const balance = await ledgerService.getBalanceByOwner('user', userId, 'LKR');
-    res.json({ data: balance });
+    const [balance, co2SavedKg] = await Promise.all([
+      ledgerService.getBalanceByOwner('user', userId, 'LKR'),
+      ledgerService.getUserCo2SavedKg(userId),
+    ]);
+    res.json({ data: { ...balance, co2SavedKg } });
   } catch (err: any) {
     if (err instanceof LedgerError) {
       res.status(404).json({
