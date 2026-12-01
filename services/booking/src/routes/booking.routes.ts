@@ -1,8 +1,15 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import crypto from 'crypto';
+import jwt from 'jsonwebtoken';
 import { pool } from '../db/pool';
-import { requireAuth, requireRole } from '../middleware/auth';
+import {
+  requireAuth,
+  requireRole,
+  extractBearerToken,
+  JWT_SECRET,
+  JwtUserPayload,
+} from '../middleware/auth';
 import {
   allocateSeats,
   expireStaleHolds,
@@ -12,6 +19,89 @@ import {
 export const bookingRouter = Router();
 
 const HOLD_DURATION_MINUTES = parseInt(process.env.HOLD_DURATION_MINUTES || '5', 10);
+const PASS_STEP_SECONDS = 30;
+
+function getPassSecret(): string {
+  const secret = process.env.PASS_TOKEN_SECRET;
+  if (secret && secret.trim().length > 0) {
+    return secret;
+  }
+  return JWT_SECRET;
+}
+
+export function computeBookingPassCode(
+  bookingId: number,
+  userId: number,
+  tripId: number,
+  step: number = Math.floor(Date.now() / 1000 / PASS_STEP_SECONDS)
+): string {
+  const mac = crypto
+    .createHmac('sha256', getPassSecret())
+    .update(`${bookingId}:${userId}:${tripId}:${step}`)
+    .digest();
+  const codeInt = (mac.readUInt32BE(0) % 900000) + 100000;
+  return codeInt.toString();
+}
+
+export function verifyBookingPassCode(
+  bookingId: number,
+  userId: number,
+  tripId: number,
+  candidate: string,
+  nowMs: number = Date.now()
+): boolean {
+  const trimmed = candidate.trim();
+  if (!/^\d{6}$/.test(trimmed)) return false;
+  const currentStep = Math.floor(nowMs / 1000 / PASS_STEP_SECONDS);
+  const candidateBuf = Buffer.from(trimmed, 'utf8');
+  for (const offset of [-1, 0, 1]) {
+    const expected = computeBookingPassCode(bookingId, userId, tripId, currentStep + offset);
+    const expectedBuf = Buffer.from(expected, 'utf8');
+    if (candidateBuf.length === expectedBuf.length && crypto.timingSafeEqual(candidateBuf, expectedBuf)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function authorizeDriverOrAdminForTrip(
+  tripId: number,
+  user: JwtUserPayload,
+  res: Response
+): Promise<{ id: number; status: string; driver_id: number | null; driver_user_id: number | null; company_id: number | null } | null> {
+  const tripRes = await pool.query(
+    `SELECT st.id, st.status, st.driver_id, d.user_id AS driver_user_id, sr.company_id
+     FROM booking.shuttle_trips st
+     JOIN booking.shuttle_routes sr ON sr.id = st.route_id
+     LEFT JOIN booking.drivers d ON d.id = st.driver_id
+     WHERE st.id = $1`,
+    [tripId]
+  );
+
+  if (tripRes.rows.length === 0) {
+    res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Shuttle trip not found', details: {} } });
+    return null;
+  }
+
+  const trip = tripRes.rows[0];
+  if (user.role === 'admin') {
+    if (user.companyId && trip.company_id && Number(trip.company_id) !== Number(user.companyId)) {
+      res.status(403).json({
+        error: { code: 'FORBIDDEN', message: 'Trip belongs to another corporate tenant', details: {} },
+      });
+      return null;
+    }
+  } else if (user.role === 'driver') {
+    if (!trip.driver_user_id || Number(trip.driver_user_id) !== Number(user.userId)) {
+      res.status(403).json({
+        error: { code: 'FORBIDDEN', message: 'You are not the assigned driver for this trip', details: {} },
+      });
+      return null;
+    }
+  }
+
+  return trip;
+}
 
 const bookingSchema = z.object({
   partySize: z.number().int().min(1, 'Party size must be at least 1').max(6, 'Party size cannot exceed 6'),
@@ -70,11 +160,57 @@ const updateTripSchema = z.object({
 // GET /trips - Trip search with server-side availableSeats computation (including holds)
 bookingRouter.get('/trips', async (req: Request, res: Response) => {
   try {
-    const { origin, destination, date, seatsNeeded } = req.query;
-    const minSeats = seatsNeeded ? parseInt(seatsNeeded as string, 10) : 1;
+    const { origin, destination, date, seatsNeeded, driverId } = req.query;
+
+    let minSeats = 1;
+    if (seatsNeeded !== undefined) {
+      const parsed = Number(seatsNeeded);
+      if (!Number.isInteger(parsed) || parsed < 1) {
+        res.status(400).json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'seatsNeeded must be a positive integer',
+            details: {},
+          },
+        });
+        return;
+      }
+      minSeats = parsed;
+    }
+
+    let filterDriverUserId: number | null = null;
+    let filterDriverId: number | null = null;
+    if (driverId !== undefined) {
+      if (driverId === 'me') {
+        const token = extractBearerToken(req);
+        if (!token) {
+          res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Authentication required for driverId=me', details: {} } });
+          return;
+        }
+        try {
+          const decoded = jwt.verify(token, JWT_SECRET) as JwtUserPayload;
+          filterDriverUserId = decoded.userId;
+        } catch {
+          res.status(401).json({ error: { code: 'INVALID_TOKEN', message: 'Invalid token', details: {} } });
+          return;
+        }
+      } else {
+        const parsedDriver = parseInt(driverId as string, 10);
+        if (isNaN(parsedDriver) || parsedDriver < 1) {
+          res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'driverId must be "me" or a positive integer', details: {} } });
+          return;
+        }
+        filterDriverId = parsedDriver;
+      }
+    }
 
     // Clean up stale holds before reading availability
     await expireStaleHolds(pool as any);
+
+    const statusFilter =
+      filterDriverUserId !== null || filterDriverId !== null
+        ? `st.status IN ('scheduled', 'boarding', 'in_progress')`
+        : `st.status = 'scheduled'\n        AND st.booking_cutoff_at > now()`;
 
     let query = `
       SELECT
@@ -109,12 +245,21 @@ bookingRouter.get('/trips', async (req: Request, res: Response) => {
         ) occupied
         GROUP BY trip_id
       ) booked ON booked.trip_id = st.id
-      WHERE st.status = 'scheduled'
-        AND st.booking_cutoff_at > now()
+      WHERE ${statusFilter}
     `;
 
     const params: any[] = [];
     let paramIndex = 1;
+
+    if (filterDriverUserId !== null) {
+      query += ` AND d.user_id = $${paramIndex++}`;
+      params.push(filterDriverUserId);
+    }
+
+    if (filterDriverId !== null) {
+      query += ` AND st.driver_id = $${paramIndex++}`;
+      params.push(filterDriverId);
+    }
 
     if (origin) {
       query += ` AND sr.origin_name ILIKE $${paramIndex++}`;
@@ -263,8 +408,8 @@ bookingRouter.get('/trips/:id', async (req: Request, res: Response) => {
   }
 });
 
-// GET /trips/:id/manifest - Passenger manifest for driver and participants
-bookingRouter.get('/trips/:id/manifest', async (req: Request, res: Response) => {
+// GET /trips/:id/manifest - Passenger manifest restricted to assigned driver or corporate admin
+bookingRouter.get('/trips/:id/manifest', requireAuth, requireRole('driver', 'admin'), async (req: Request, res: Response) => {
   const tripId = parseInt(req.params.id, 10);
   if (isNaN(tripId)) {
     res.status(400).json({ error: { code: 'INVALID_ID', message: 'Trip ID must be integer', details: {} } });
@@ -272,6 +417,9 @@ bookingRouter.get('/trips/:id/manifest', async (req: Request, res: Response) => 
   }
 
   try {
+    const trip = await authorizeDriverOrAdminForTrip(tripId, req.user!, res);
+    if (!trip) return;
+
     const manifestRes = await pool.query(
       `SELECT
         b.id AS booking_id,
@@ -306,90 +454,134 @@ bookingRouter.get('/trips/:id/manifest', async (req: Request, res: Response) => 
       [tripId]
     );
 
-    const manifest = manifestRes.rows.map((row) => {
-      // Deterministic 6-digit verification code derived from bookingId, userId, and tripId
-      const codeInt = (parseInt(crypto.createHash('sha256').update(`${row.booking_id}:${row.user_id}:${tripId}`).digest('hex').substring(0, 8), 16) % 900000) + 100000;
-      const passCode = codeInt.toString();
-      return {
-        id: `#DX-${row.booking_id.toString().padStart(4, '0')}`,
-        bookingId: row.booking_id,
-        userId: row.user_id,
-        name: row.passenger_name,
-        email: row.passenger_email,
-        phone: row.passenger_phone,
-        org: row.company_name || 'Sysco LABS',
-        partySize: row.party_size,
-        status: row.booking_status === 'boarded' ? 'Boarded' : 'Waiting',
-        bookedAt: row.booked_at,
-        boardedAt: row.boarded_at,
-        seat: row.assigned_seats.length > 0 ? `Seat ${row.assigned_seats[0].seatLabel}` : 'Seat Unassigned',
-        assignedSeats: row.assigned_seats,
-        otp: passCode,
-        passCode: passCode,
-      };
-    });
+    const manifest = manifestRes.rows.map((row) => ({
+      id: `#DX-${row.booking_id.toString().padStart(4, '0')}`,
+      bookingId: row.booking_id,
+      userId: row.user_id,
+      name: row.passenger_name,
+      email: row.passenger_email,
+      phone: row.passenger_phone,
+      org: row.company_name || null,
+      partySize: row.party_size,
+      status: row.booking_status === 'boarded' || row.booking_status === 'completed' ? 'Boarded' : 'Waiting',
+      bookedAt: row.booked_at,
+      boardedAt: row.boarded_at,
+      seat: row.assigned_seats.length > 0 ? `Seat ${row.assigned_seats[0].seatLabel}` : 'Seat Unassigned',
+      assignedSeats: row.assigned_seats,
+    }));
 
     res.status(200).json({ tripId, manifest });
   } catch (err: any) {
     console.error('Error in GET /trips/:id/manifest:', err);
     res.status(500).json({
-      error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch trip manifest', details: { error: err.message } }
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'Failed to fetch trip manifest',
+        details: process.env.NODE_ENV === 'development' ? { error: err.message } : {},
+      },
     });
   }
 });
 
-// POST /trips/:id/board - Boarding check-in via booking ID or pass code
-bookingRouter.post('/trips/:id/board', async (req: Request, res: Response) => {
+// POST /trips/:id/board - Boarding check-in via verified HMAC-TOTP passCode or driver manual check-in
+bookingRouter.post('/trips/:id/board', requireAuth, requireRole('driver', 'admin'), async (req: Request, res: Response) => {
   const tripId = parseInt(req.params.id, 10);
   if (isNaN(tripId)) {
     res.status(400).json({ error: { code: 'INVALID_ID', message: 'Trip ID must be integer', details: {} } });
     return;
   }
 
-  const { bookingId, passCode } = req.body;
+  const { bookingId, passCode } = req.body || {};
   if (!bookingId && !passCode) {
     res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'bookingId or passCode is required', details: {} } });
     return;
   }
 
   try {
-    let targetBookingId = bookingId;
+    const trip = await authorizeDriverOrAdminForTrip(tripId, req.user!, res);
+    if (!trip) return;
 
-    if (!targetBookingId && passCode) {
-      // Find matching booking by passCode
-      const allRes = await pool.query(
-        `SELECT b.id, b.user_id FROM booking.bookings b WHERE b.trip_id = $1 AND b.status IN ('confirmed', 'boarded')`,
+    if (!['scheduled', 'boarding', 'in_progress'].includes(trip.status)) {
+      res.status(409).json({
+        error: { code: 'INVALID_TRIP_STATUS', message: `Cannot board passengers when trip is ${trip.status}`, details: {} },
+      });
+      return;
+    }
+
+    let matchedBooking: { id: number; user_id: number; status: string } | null = null;
+
+    if (bookingId !== undefined && bookingId !== null) {
+      const parsedBookingId = parseInt(String(bookingId), 10);
+      if (isNaN(parsedBookingId)) {
+        res.status(400).json({ error: { code: 'INVALID_ID', message: 'bookingId must be an integer', details: {} } });
+        return;
+      }
+      const bRes = await pool.query(
+        `SELECT id, user_id, status FROM booking.bookings WHERE id = $1 AND trip_id = $2`,
+        [parsedBookingId, tripId]
+      );
+      if (bRes.rows.length === 0) {
+        res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Booking not found for this trip', details: {} } });
+        return;
+      }
+      matchedBooking = bRes.rows[0];
+      if (passCode && !verifyBookingPassCode(matchedBooking!.id, matchedBooking!.user_id, tripId, String(passCode))) {
+        res.status(403).json({
+          error: { code: 'INVALID_PASS_CODE', message: 'Pass code is invalid or expired', details: {} },
+        });
+        return;
+      }
+    } else if (passCode) {
+      const candidatesRes = await pool.query(
+        `SELECT id, user_id, status FROM booking.bookings WHERE trip_id = $1 AND status IN ('confirmed', 'boarded')`,
         [tripId]
       );
-      for (const row of allRes.rows) {
-        const codeInt = (parseInt(crypto.createHash('sha256').update(`${row.id}:${row.user_id}:${tripId}`).digest('hex').substring(0, 8), 16) % 900000) + 100000;
-        if (codeInt.toString() === passCode.toString().trim()) {
-          targetBookingId = row.id;
+      for (const row of candidatesRes.rows) {
+        if (verifyBookingPassCode(row.id, row.user_id, tripId, String(passCode))) {
+          matchedBooking = row;
           break;
         }
       }
+      if (!matchedBooking) {
+        res.status(404).json({
+          error: { code: 'INVALID_PASS_CODE', message: 'No active booking matched this rotating pass code', details: {} },
+        });
+        return;
+      }
     }
 
-    if (!targetBookingId) {
-      res.status(404).json({ error: { code: 'NOT_FOUND', message: 'No matching booking found for this code on this trip', details: {} } });
+    if (!matchedBooking) {
+      res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Booking not found for this trip', details: {} } });
+      return;
+    }
+
+    if (matchedBooking.status === 'boarded' || matchedBooking.status === 'completed') {
+      res.status(409).json({ error: { code: 'ALREADY_BOARDED', message: 'Passenger has already boarded this trip', details: {} } });
+      return;
+    }
+
+    if (matchedBooking.status !== 'confirmed') {
+      res.status(400).json({
+        error: { code: 'INVALID_BOOKING_STATUS', message: `Booking status '${matchedBooking.status}' is not eligible for boarding`, details: {} },
+      });
       return;
     }
 
     const updateRes = await pool.query(
       `UPDATE booking.bookings
        SET status = 'boarded', boarded_at = NOW(), updated_at = NOW()
-       WHERE id = $1 AND trip_id = $2
+       WHERE id = $1 AND trip_id = $2 AND status = 'confirmed'
        RETURNING id, trip_id, user_id, status, boarded_at`,
-      [targetBookingId, tripId]
+      [matchedBooking.id, tripId]
     );
 
     if (updateRes.rows.length === 0) {
-      res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Booking not found for this trip', details: {} } });
+      res.status(409).json({ error: { code: 'ALREADY_BOARDED', message: 'Booking could not be transitioned to boarded', details: {} } });
       return;
     }
 
     const passengerRes = await pool.query(
-      `SELECT u.full_name, u.email, c.name as company_name FROM core.users u
+      `SELECT u.full_name, u.email, c.name AS company_name FROM core.users u
        LEFT JOIN core.companies c ON c.id = u.company_id
        WHERE u.id = $1`,
       [updateRes.rows[0].user_id]
@@ -399,18 +591,132 @@ bookingRouter.post('/trips/:id/board', async (req: Request, res: Response) => {
 
     res.status(200).json({
       success: true,
-      bookingId: targetBookingId,
+      bookingId: matchedBooking.id,
       passengerName: passenger.full_name,
       passengerEmail: passenger.email,
-      company: passenger.company_name,
+      company: passenger.company_name || null,
       status: 'Boarded',
       boardedAt: updateRes.rows[0].boarded_at,
     });
   } catch (err: any) {
     console.error('Error in POST /trips/:id/board:', err);
     res.status(500).json({
-      error: { code: 'INTERNAL_ERROR', message: 'Failed to board passenger', details: { error: err.message } }
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'Failed to board passenger',
+        details: process.env.NODE_ENV === 'development' ? { error: err.message } : {},
+      },
     });
+  }
+});
+
+const driverStatusSchema = z.object({
+  status: z.enum(['boarding', 'in_progress', 'completed']),
+});
+
+const ALLOWED_DRIVER_STATUS_TRANSITIONS: Record<string, string[]> = {
+  scheduled: ['boarding', 'in_progress'],
+  boarding: ['in_progress'],
+  in_progress: ['completed'],
+};
+
+// PATCH /trips/:id/status - Driver/admin lifecycle transition (scheduled -> boarding -> in_progress -> completed)
+bookingRouter.patch('/trips/:id/status', requireAuth, requireRole('driver', 'admin'), async (req: Request, res: Response) => {
+  const tripId = parseInt(req.params.id, 10);
+  if (isNaN(tripId)) {
+    res.status(400).json({ error: { code: 'INVALID_ID', message: 'Trip ID must be integer', details: {} } });
+    return;
+  }
+
+  const parsed = driverStatusSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'Invalid trip status transition payload',
+        details: parsed.error.flatten().fieldErrors,
+      },
+    });
+    return;
+  }
+
+  const nextStatus = parsed.data.status;
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+    const tripRes = await client.query(
+      `SELECT st.id, st.status, st.driver_id, d.user_id AS driver_user_id, sr.company_id
+       FROM booking.shuttle_trips st
+       JOIN booking.shuttle_routes sr ON sr.id = st.route_id
+       LEFT JOIN booking.drivers d ON d.id = st.driver_id
+       WHERE st.id = $1
+       FOR UPDATE OF st`,
+      [tripId]
+    );
+
+    if (tripRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Shuttle trip not found', details: {} } });
+      return;
+    }
+
+    const trip = tripRes.rows[0];
+    if (req.user!.role === 'driver' && Number(trip.driver_user_id) !== Number(req.user!.userId)) {
+      await client.query('ROLLBACK');
+      res.status(403).json({ error: { code: 'FORBIDDEN', message: 'You are not the assigned driver for this trip', details: {} } });
+      return;
+    }
+    if (req.user!.role === 'admin' && req.user!.companyId && trip.company_id && Number(trip.company_id) !== Number(req.user!.companyId)) {
+      await client.query('ROLLBACK');
+      res.status(403).json({ error: { code: 'FORBIDDEN', message: 'Trip belongs to another corporate tenant', details: {} } });
+      return;
+    }
+
+    const allowedNext = ALLOWED_DRIVER_STATUS_TRANSITIONS[trip.status] || [];
+    if (!allowedNext.includes(nextStatus)) {
+      await client.query('ROLLBACK');
+      res.status(409).json({
+        error: {
+          code: 'INVALID_STATUS_TRANSITION',
+          message: `Cannot transition trip from '${trip.status}' to '${nextStatus}'`,
+          details: { currentStatus: trip.status, allowedNext },
+        },
+      });
+      return;
+    }
+
+    const updated = await client.query(
+      `UPDATE booking.shuttle_trips
+       SET status = $1, updated_at = NOW()
+       WHERE id = $2
+       RETURNING id, status, updated_at`,
+      [nextStatus, tripId]
+    );
+
+    if (nextStatus === 'completed') {
+      await client.query(
+        `UPDATE booking.bookings
+         SET status = 'completed', updated_at = NOW()
+         WHERE trip_id = $1 AND status = 'boarded'`,
+        [tripId]
+      );
+    }
+
+    await client.query('COMMIT');
+    res.status(200).json({ trip: updated.rows[0] });
+  } catch (err: any) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('Error in PATCH /trips/:id/status:', err);
+    res.status(500).json({
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'Failed to update trip status',
+        details: process.env.NODE_ENV === 'development' ? { error: err.message } : {},
+      },
+    });
+  } finally {
+    client.release();
   }
 });
 
@@ -953,7 +1259,77 @@ bookingRouter.get('/bookings/:id', requireAuth, async (req: Request, res: Respon
     res.status(200).json({ booking });
   } catch (err: any) {
     res.status(500).json({
-      error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch booking', details: { error: err.message } },
+      error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch booking', details: process.env.NODE_ENV === 'development' ? { error: err.message } : {} },
+    });
+  }
+});
+
+// GET /bookings/:id/pass - Time-limited HMAC-TOTP boarding pass for booking owner
+bookingRouter.get('/bookings/:id/pass', requireAuth, async (req: Request, res: Response) => {
+  const bookingId = parseInt(req.params.id, 10);
+  if (isNaN(bookingId)) {
+    res.status(400).json({ error: { code: 'INVALID_ID', message: 'Booking ID must be integer', details: {} } });
+    return;
+  }
+
+  try {
+    const result = await pool.query(
+      `SELECT b.id, b.user_id, b.trip_id, b.status,
+              st.depart_at, sr.name AS route_name, u.full_name AS passenger_name,
+              COALESCE(
+                array_agg(s.seat_label ORDER BY s.seat_label) FILTER (WHERE s.id IS NOT NULL),
+                ARRAY[]::text[]
+              ) AS seat_labels
+       FROM booking.bookings b
+       JOIN booking.shuttle_trips st ON st.id = b.trip_id
+       JOIN booking.shuttle_routes sr ON sr.id = st.route_id
+       JOIN core.users u ON u.id = b.user_id
+       LEFT JOIN booking.seat_assignments sa ON sa.booking_id = b.id AND sa.status = 'active'
+       LEFT JOIN booking.seats s ON s.id = sa.seat_id
+       WHERE b.id = $1
+       GROUP BY b.id, st.depart_at, sr.name, u.full_name`,
+      [bookingId]
+    );
+
+    if (result.rows.length === 0) {
+      res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Booking not found', details: {} } });
+      return;
+    }
+
+    const row = result.rows[0];
+    if (req.user!.role !== 'admin' && Number(row.user_id) !== Number(req.user!.userId)) {
+      res.status(403).json({ error: { code: 'FORBIDDEN', message: 'Access denied to this booking pass', details: {} } });
+      return;
+    }
+
+    if (!['confirmed', 'boarded'].includes(row.status)) {
+      res.status(409).json({
+        error: { code: 'PASS_UNAVAILABLE', message: `Boarding pass unavailable for booking in '${row.status}' state`, details: {} },
+      });
+      return;
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const step = Math.floor(nowSec / PASS_STEP_SECONDS);
+    const expiresInSeconds = PASS_STEP_SECONDS - (nowSec % PASS_STEP_SECONDS);
+    const passCode = computeBookingPassCode(row.id, Number(row.user_id), Number(row.trip_id), step);
+
+    res.status(200).json({
+      bookingId: row.id,
+      tripId: row.trip_id,
+      passCode,
+      expiresInSeconds,
+      qrPayload: JSON.stringify({ bookingId: row.id, tripId: row.trip_id, passCode }),
+      seatLabels: row.seat_labels || [],
+      routeName: row.route_name,
+      departAt: row.depart_at,
+      passengerName: row.passenger_name,
+      status: row.status,
+    });
+  } catch (err: any) {
+    console.error('Error in GET /bookings/:id/pass:', err);
+    res.status(500).json({
+      error: { code: 'INTERNAL_ERROR', message: 'Failed to issue boarding pass', details: process.env.NODE_ENV === 'development' ? { error: err.message } : {} },
     });
   }
 });
