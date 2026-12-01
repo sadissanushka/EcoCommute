@@ -15,6 +15,9 @@ import { requireAuth } from './auth.js';
 export function createRouter(graph: RoadGraph): Router {
   const router = Router();
   const matcher = new RouteOverlapMatcher(2500, graph); // 2.5 km detour threshold limit
+  if (process.env.NODE_ENV !== 'test') {
+    void matcher.loadFromDb();
+  }
   const computeRateLimiter = createRateLimiter({
     windowMs: 60_000,
     maxRequests: Number(process.env.ROUTING_RATE_LIMIT_PER_MIN || 120),
