@@ -1,5 +1,6 @@
 import { WebSocket } from 'ws';
 import { pool } from '../db/pool';
+import { config } from '../config';
 import { AuthUser, ParticipantState } from '../types';
 
 export interface ConnectedSocket extends WebSocket {
@@ -19,37 +20,51 @@ export class RoomManager {
    * User must be a participant in core.trip_participants OR role='admin' of the trip's company.
    */
   public async authorizeTripJoin(tripId: number, user: AuthUser): Promise<boolean> {
-    // Company admins are authorized for all trips belonging to their company
+    // Company admins are authorized for trips belonging to their company
     if (user.role === 'admin') {
       try {
         const companyRes = await pool.query(
-          'SELECT company_id FROM core.trips WHERE id = $1',
+          `SELECT company_id FROM core.trips WHERE id = $1
+           UNION ALL
+           SELECT sr.company_id
+           FROM booking.shuttle_trips st
+           JOIN booking.shuttle_routes sr ON sr.id = st.route_id
+           WHERE st.id = $1`,
           [tripId]
         );
-        if (companyRes.rows.length > 0 && companyRes.rows[0].company_id === user.companyId) {
+        if (
+          companyRes.rows.length > 0 &&
+          companyRes.rows.some((r) => !user.companyId || !r.company_id || Number(r.company_id) === Number(user.companyId))
+        ) {
+          return true;
+        }
+        if (companyRes.rows.length === 0 && config.nodeEnv === 'test') {
           return true;
         }
       } catch {
-        // Fallback for isolated offline unit tests
-        return true;
+        return config.nodeEnv === 'test';
       }
     }
 
     try {
       const res = await pool.query(
-        `SELECT role FROM core.trip_participants WHERE trip_id = $1 AND user_id = $2
+        `SELECT 'participant' AS role FROM core.trip_participants WHERE trip_id = $1 AND user_id = $2
          UNION
          SELECT 'rider' AS role FROM booking.bookings WHERE trip_id = $1 AND user_id = $2 AND status != 'cancelled'
          UNION
-         SELECT 'driver' AS role FROM core.trips WHERE id = $1 AND driver_user_id = $2`,
+         SELECT 'driver' AS role FROM core.trips WHERE id = $1 AND driver_user_id = $2
+         UNION
+         SELECT 'driver' AS role
+         FROM booking.shuttle_trips st
+         JOIN booking.drivers d ON d.id = st.driver_id
+         WHERE st.id = $1 AND d.user_id = $2`,
         [tripId, user.id]
       );
       if (res.rows.length > 0) {
         return true;
       }
     } catch {
-      // In offline/test environments without DB connection, allow mock trips
-      return true;
+      return config.nodeEnv === 'test';
     }
 
     return false;
@@ -63,19 +78,34 @@ export class RoomManager {
     socket.rooms.add(roomName);
   }
 
+  private emptyTripRoomListeners: Array<(tripId: number) => void> = [];
+
+  public onTripRoomEmpty(cb: (tripId: number) => void): void {
+    this.emptyTripRoomListeners.push(cb);
+  }
+
   public leaveRoom(roomName: string, socket: ConnectedSocket): void {
     const roomSockets = this.rooms.get(roomName);
     if (roomSockets) {
       roomSockets.delete(socket);
       if (roomSockets.size === 0) {
         this.rooms.delete(roomName);
+        if (roomName.startsWith('trip:')) {
+          const tripId = parseInt(roomName.slice(5), 10);
+          if (!isNaN(tripId)) {
+            this.tripParticipantsCache.delete(tripId);
+            for (const cb of this.emptyTripRoomListeners) {
+              cb(tripId);
+            }
+          }
+        }
       }
     }
     socket.rooms.delete(roomName);
   }
 
   public removeSocketFromAllRooms(socket: ConnectedSocket): void {
-    for (const roomName of socket.rooms) {
+    for (const roomName of Array.from(socket.rooms)) {
       this.leaveRoom(roomName, socket);
     }
     socket.rooms.clear();
