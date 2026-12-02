@@ -118,6 +118,25 @@ describe('Step 1.6: Fair-Split Cost Sharing Engine & Property Tests', () => {
         expect(result.isExactBalance).toBe(true);
       }
     });
+
+    it('enforces minimumFareMinor across multiple passengers while maintaining exact sum balance', () => {
+      const result = calculateFairSplit({
+        totalTripCostMinor: 100000,
+        driverSoloCostMinor: 60000, // sharedExtraCostMinor = 40000
+        minimumFareMinor: 10000,
+        passengers: [
+          { userId: 'r1', marginalDetourKm: 0.2 },
+          { userId: 'r2', marginalDetourKm: 9.8 },
+        ],
+      });
+
+      expect(result.isExactBalance).toBe(true);
+      expect(result.passengers[0].finalShareMinor).toBeGreaterThanOrEqual(10000);
+      expect(result.passengers[1].finalShareMinor).toBeGreaterThanOrEqual(10000);
+      const total = result.passengers.reduce((acc, p) => acc + p.finalShareMinor, 0);
+      expect(total).toBe(40000);
+      expect(result.driverReimbursementMinor).toBe(40000);
+    });
   });
 
   describe('calculateShapleySplit (Cooperative Game Cost Allocation)', () => {
