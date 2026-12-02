@@ -740,7 +740,11 @@ bookingRouter.post('/trips', requireAuth, requireRole('admin'), async (req: Requ
 
   const { routeId, vehicleId, driverId, departAt, arriveAt, bookingCutoffAt } = parseResult.data;
 
-  if (new Date(bookingCutoffAt) >= new Date(departAt)) {
+  const dDepart = new Date(departAt);
+  const dArrive = new Date(arriveAt);
+  const dCutoff = new Date(bookingCutoffAt);
+
+  if (dCutoff >= dDepart) {
     res.status(400).json({
       error: {
         code: 'INVALID_CUTOFF',
@@ -751,7 +755,65 @@ bookingRouter.post('/trips', requireAuth, requireRole('admin'), async (req: Requ
     return;
   }
 
+  if (dDepart >= dArrive) {
+    res.status(400).json({
+      error: {
+        code: 'INVALID_TIMING',
+        message: 'departAt must be strictly before arriveAt',
+        details: {},
+      },
+    });
+    return;
+  }
+
   try {
+    const companyId = req.user?.companyId;
+
+    const routeRes = await pool.query(
+      'SELECT id, company_id FROM booking.shuttle_routes WHERE id = $1',
+      [routeId]
+    );
+    if (routeRes.rows.length === 0) {
+      res.status(404).json({ error: { code: 'ROUTE_NOT_FOUND', message: 'Shuttle route not found', details: {} } });
+      return;
+    }
+    if (companyId && routeRes.rows[0].company_id && Number(routeRes.rows[0].company_id) !== Number(companyId)) {
+      res.status(403).json({ error: { code: 'FORBIDDEN', message: 'Route belongs to another corporate tenant', details: {} } });
+      return;
+    }
+
+    const vehicleRes = await pool.query(
+      'SELECT id, company_id, active FROM booking.vehicles WHERE id = $1',
+      [vehicleId]
+    );
+    if (vehicleRes.rows.length === 0) {
+      res.status(404).json({ error: { code: 'VEHICLE_NOT_FOUND', message: 'Vehicle not found', details: {} } });
+      return;
+    }
+    if (companyId && vehicleRes.rows[0].company_id && Number(vehicleRes.rows[0].company_id) !== Number(companyId)) {
+      res.status(403).json({ error: { code: 'FORBIDDEN', message: 'Vehicle belongs to another corporate tenant', details: {} } });
+      return;
+    }
+    if (!vehicleRes.rows[0].active) {
+      res.status(400).json({ error: { code: 'VEHICLE_INACTIVE', message: 'Vehicle is currently inactive', details: {} } });
+      return;
+    }
+
+    if (driverId) {
+      const driverRes = await pool.query(
+        'SELECT id, company_id, active FROM booking.drivers WHERE id = $1',
+        [driverId]
+      );
+      if (driverRes.rows.length === 0 || !driverRes.rows[0].active) {
+        res.status(400).json({ error: { code: 'INVALID_DRIVER', message: 'Driver not found or inactive', details: {} } });
+        return;
+      }
+      if (companyId && driverRes.rows[0].company_id && Number(driverRes.rows[0].company_id) !== Number(companyId)) {
+        res.status(403).json({ error: { code: 'FORBIDDEN', message: 'Driver belongs to another corporate tenant', details: {} } });
+        return;
+      }
+    }
+
     const result = await pool.query(
       `INSERT INTO booking.shuttle_trips (route_id, vehicle_id, driver_id, depart_at, arrive_at, booking_cutoff_at, status)
        VALUES ($1, $2, $3, $4, $5, $6, 'scheduled')
@@ -762,10 +824,22 @@ bookingRouter.post('/trips', requireAuth, requireRole('admin'), async (req: Requ
     res.status(201).json({ trip: result.rows[0] });
   } catch (err: any) {
     res.status(500).json({
-      error: { code: 'INTERNAL_ERROR', message: 'Failed to schedule trip', details: { error: err.message } },
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'Failed to schedule trip',
+        details: process.env.NODE_ENV === 'development' ? { error: err.message } : {},
+      },
     });
   }
 });
+
+const ADMIN_TRIP_TRANSITIONS: Record<string, string[]> = {
+  scheduled: ['boarding', 'in_progress', 'cancelled'],
+  boarding: ['scheduled', 'in_progress', 'cancelled'],
+  in_progress: ['completed', 'cancelled'],
+  completed: [],
+  cancelled: [],
+};
 
 // PATCH /trips/:id - Admin updates an existing trip
 bookingRouter.patch('/trips/:id', requireAuth, requireRole('admin'), async (req: Request, res: Response) => {
@@ -790,10 +864,97 @@ bookingRouter.patch('/trips/:id', requireAuth, requireRole('admin'), async (req:
   const { driverId, vehicleId, departAt, arriveAt, status, bookingCutoffAt } = parseResult.data;
 
   try {
-    const tripCheck = await pool.query('SELECT id FROM booking.shuttle_trips WHERE id = $1', [tripId]);
+    const tripCheck = await pool.query(
+      `SELECT st.*, sr.company_id AS route_company_id
+       FROM booking.shuttle_trips st
+       JOIN booking.shuttle_routes sr ON sr.id = st.route_id
+       WHERE st.id = $1`,
+      [tripId]
+    );
     if (tripCheck.rows.length === 0) {
       res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Trip not found', details: {} } });
       return;
+    }
+
+    const existingTrip = tripCheck.rows[0];
+    const companyId = req.user?.companyId;
+    if (companyId && existingTrip.route_company_id && Number(existingTrip.route_company_id) !== Number(companyId)) {
+      res.status(403).json({ error: { code: 'FORBIDDEN', message: 'Trip belongs to another corporate tenant', details: {} } });
+      return;
+    }
+
+    if (status && status !== existingTrip.status) {
+      const allowedNext = ADMIN_TRIP_TRANSITIONS[existingTrip.status] || [];
+      if (!allowedNext.includes(status)) {
+        res.status(409).json({
+          error: {
+            code: 'INVALID_STATUS_TRANSITION',
+            message: `Cannot transition trip from '${existingTrip.status}' to '${status}'`,
+            details: { currentStatus: existingTrip.status, allowedNext },
+          },
+        });
+        return;
+      }
+    }
+
+    const effectiveDepart = new Date(departAt ?? existingTrip.depart_at);
+    const effectiveArrive = new Date(arriveAt ?? existingTrip.arrive_at);
+    const effectiveCutoff = new Date(bookingCutoffAt ?? existingTrip.booking_cutoff_at);
+    if (effectiveCutoff >= effectiveDepart) {
+      res.status(400).json({
+        error: { code: 'INVALID_CUTOFF', message: 'bookingCutoffAt must be strictly before departAt', details: {} },
+      });
+      return;
+    }
+    if (effectiveDepart >= effectiveArrive) {
+      res.status(400).json({
+        error: { code: 'INVALID_TIMING', message: 'departAt must be strictly before arriveAt', details: {} },
+      });
+      return;
+    }
+
+    if (vehicleId !== undefined && vehicleId !== existingTrip.vehicle_id) {
+      const activeSeatsRes = await pool.query(
+        `SELECT COUNT(*) AS count FROM booking.seat_assignments WHERE trip_id = $1 AND status = 'active'`,
+        [tripId]
+      );
+      if (parseInt(activeSeatsRes.rows[0].count, 10) > 0) {
+        res.status(409).json({
+          error: {
+            code: 'VEHICLE_SWAP_BLOCKED',
+            message: 'Cannot change vehicle while active seat assignments exist on this trip',
+            details: {},
+          },
+        });
+        return;
+      }
+      const vehCheck = await pool.query(
+        'SELECT id, company_id, active FROM booking.vehicles WHERE id = $1',
+        [vehicleId]
+      );
+      if (vehCheck.rows.length === 0 || !vehCheck.rows[0].active) {
+        res.status(400).json({ error: { code: 'INVALID_VEHICLE', message: 'Vehicle not found or inactive', details: {} } });
+        return;
+      }
+      if (companyId && vehCheck.rows[0].company_id && Number(vehCheck.rows[0].company_id) !== Number(companyId)) {
+        res.status(403).json({ error: { code: 'FORBIDDEN', message: 'Vehicle belongs to another corporate tenant', details: {} } });
+        return;
+      }
+    }
+
+    if (driverId !== undefined && driverId !== null) {
+      const drvCheck = await pool.query(
+        'SELECT id, company_id, active FROM booking.drivers WHERE id = $1',
+        [driverId]
+      );
+      if (drvCheck.rows.length === 0 || !drvCheck.rows[0].active) {
+        res.status(400).json({ error: { code: 'INVALID_DRIVER', message: 'Driver not found or inactive', details: {} } });
+        return;
+      }
+      if (companyId && drvCheck.rows[0].company_id && Number(drvCheck.rows[0].company_id) !== Number(companyId)) {
+        res.status(403).json({ error: { code: 'FORBIDDEN', message: 'Driver belongs to another corporate tenant', details: {} } });
+        return;
+      }
     }
 
     const updates: string[] = [];
@@ -860,7 +1021,7 @@ bookingRouter.get('/vehicles', async (_req: Request, res: Response) => {
   }
 });
 
-// POST /vehicles - Admin creates a vehicle
+// POST /vehicles - Admin creates a vehicle and auto-generates seat rows
 bookingRouter.post('/vehicles', requireAuth, requireRole('admin'), async (req: Request, res: Response) => {
   const parseResult = vehicleSchema.safeParse(req.body);
   if (!parseResult.success) {
@@ -875,16 +1036,58 @@ bookingRouter.post('/vehicles', requireAuth, requireRole('admin'), async (req: R
   }
 
   const { plateNo, type, capacity, seatLayoutJson, companyId } = parseResult.data;
+  const callerCompanyId = req.user?.companyId ?? null;
+  if (callerCompanyId && companyId && Number(companyId) !== Number(callerCompanyId)) {
+    res.status(403).json({
+      error: { code: 'FORBIDDEN', message: 'Cannot create vehicle for another corporate tenant', details: {} },
+    });
+    return;
+  }
+  const effectiveCompanyId = callerCompanyId || companyId || null;
 
+  const client = await pool.connect();
   try {
-    const result = await pool.query(
+    await client.query('BEGIN');
+
+    const colsPerRow = Math.max(1, Math.min(6, Number((seatLayoutJson as any)?.cols) || 3));
+    const effectiveLayout = {
+      rows: Math.ceil(capacity / colsPerRow),
+      cols: colsPerRow,
+      aisleAfterCol: (seatLayoutJson as any)?.aisleAfterCol ?? (colsPerRow >= 3 ? colsPerRow - 1 : 1),
+      ...seatLayoutJson,
+    };
+
+    const result = await client.query(
       `INSERT INTO booking.vehicles (plate_no, type, capacity, seat_layout_json, company_id)
        VALUES ($1, $2, $3, $4, $5)
        RETURNING *`,
-      [plateNo, type, capacity, seatLayoutJson, companyId || null]
+      [plateNo, type, capacity, effectiveLayout, effectiveCompanyId]
     );
-    res.status(201).json({ vehicle: result.rows[0] });
+    const vehicle = result.rows[0];
+
+    // Generate booking.seats records up to capacity
+    let generated = 0;
+    let rowNo = 1;
+    while (generated < capacity) {
+      for (let colNo = 1; colNo <= colsPerRow && generated < capacity; colNo++) {
+        const seatLabel = `${rowNo}${String.fromCharCode(64 + colNo)}`;
+        const isWindow = colNo === 1 || colNo === colsPerRow;
+        const isAisle = colNo === effectiveLayout.aisleAfterCol || colNo === effectiveLayout.aisleAfterCol + 1;
+        const isAccessible = rowNo === 1 && colNo === 1;
+        await client.query(
+          `INSERT INTO booking.seats (vehicle_id, seat_label, row_no, col_no, is_window, is_aisle, is_accessible)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [vehicle.id, seatLabel, rowNo, colNo, isWindow, isAisle, isAccessible]
+        );
+        generated++;
+      }
+      rowNo++;
+    }
+
+    await client.query('COMMIT');
+    res.status(201).json({ vehicle, seatsGenerated: generated });
   } catch (err: any) {
+    await client.query('ROLLBACK').catch(() => {});
     if (err.code === '23505') {
       res.status(409).json({
         error: { code: 'DUPLICATE_PLATE', message: 'Vehicle with plate number already exists', details: {} },
@@ -892,8 +1095,14 @@ bookingRouter.post('/vehicles', requireAuth, requireRole('admin'), async (req: R
       return;
     }
     res.status(500).json({
-      error: { code: 'INTERNAL_ERROR', message: 'Failed to create vehicle', details: { error: err.message } },
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'Failed to create vehicle',
+        details: process.env.NODE_ENV === 'development' ? { error: err.message } : {},
+      },
     });
+  } finally {
+    client.release();
   }
 });
 
@@ -920,6 +1129,16 @@ bookingRouter.patch('/vehicles/:id', requireAuth, requireRole('admin'), async (r
   const { plateNo, type, capacity, active, seatLayoutJson } = parseResult.data;
 
   try {
+    const existingRes = await pool.query('SELECT id, company_id FROM booking.vehicles WHERE id = $1', [vehicleId]);
+    if (existingRes.rows.length === 0) {
+      res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Vehicle not found', details: {} } });
+      return;
+    }
+    const callerCompanyId = req.user?.companyId;
+    if (callerCompanyId && existingRes.rows[0].company_id && Number(existingRes.rows[0].company_id) !== Number(callerCompanyId)) {
+      res.status(403).json({ error: { code: 'FORBIDDEN', message: 'Vehicle belongs to another corporate tenant', details: {} } });
+      return;
+    }
     const updates: string[] = [];
     const values: any[] = [];
     let idx = 1;
@@ -999,7 +1218,8 @@ bookingRouter.post('/trips/:id/bookings', requireAuth, async (req: Request, res:
 
   const { partySize, seatIds, requireAccessible } = parseResult.data;
   const userId = req.user!.userId;
-  const idempotencyKey = req.headers['idempotency-key'] as string | undefined;
+  const rawIdempotencyKey = req.headers['idempotency-key'] as string | undefined;
+  const idempotencyKey = rawIdempotencyKey ? `booking:${tripId}:${rawIdempotencyKey}` : undefined;
 
   const client = await pool.connect();
   try {
@@ -1442,7 +1662,7 @@ bookingRouter.delete('/bookings/:id', requireAuth, async (req: Request, res: Res
       return;
     }
 
-    if (booking.status !== 'confirmed') {
+    if (!['confirmed', 'held', 'waitlisted'].includes(booking.status)) {
       await client.query('ROLLBACK');
       res.status(400).json({
         error: {
@@ -1454,18 +1674,41 @@ bookingRouter.delete('/bookings/:id', requireAuth, async (req: Request, res: Res
       return;
     }
 
-    // 2. Lock trip row
+    // 2. Lock trip row and verify cancellation cutoff
     const tripRes = await client.query(
-      'SELECT id, vehicle_id, status FROM booking.shuttle_trips WHERE id = $1 FOR UPDATE',
+      'SELECT id, vehicle_id, status, booking_cutoff_at FROM booking.shuttle_trips WHERE id = $1 FOR UPDATE',
       [booking.trip_id]
     );
     const trip = tripRes.rows[0];
 
-    // 3. Release seats
+    if (trip && trip.booking_cutoff_at && new Date() > new Date(trip.booking_cutoff_at) && !isAdmin) {
+      await client.query('ROLLBACK');
+      res.status(409).json({
+        error: {
+          code: 'CANCELLATION_CUTOFF_PASSED',
+          message: 'Cancellation cutoff time has passed for this trip',
+          details: { cutoff: trip.booking_cutoff_at },
+        },
+      });
+      return;
+    }
+
+    // 3. Release seats (and active holds if cancelling a held booking)
     await client.query(
       "UPDATE booking.seat_assignments SET status = 'released' WHERE booking_id = $1",
       [bookingId]
     );
+
+    if (booking.status === 'held') {
+      await client.query(
+        "UPDATE booking.seat_holds SET status = 'released', updated_at = now() WHERE trip_id = $1 AND user_id = $2 AND status = 'held'",
+        [booking.trip_id, booking.user_id]
+      );
+      await client.query(
+        "UPDATE booking.holds SET status = 'released', updated_at = now() WHERE trip_id = $1 AND user_id = $2 AND status = 'held'",
+        [booking.trip_id, booking.user_id]
+      );
+    }
 
     // 4. Update booking status
     await client.query(
@@ -1496,6 +1739,7 @@ bookingRouter.delete('/bookings/:id', requireAuth, async (req: Request, res: Res
       );
 
       for (const entry of waitlistRes.rows) {
+        await client.query('SAVEPOINT promo_entry');
         try {
           const promoAllocation = await allocateSeats(client, {
             tripId: booking.trip_id,
@@ -1535,6 +1779,8 @@ bookingRouter.delete('/bookings/:id', requireAuth, async (req: Request, res: Res
             [promoBooking.id, entry.user_id]
           );
 
+          await client.query('RELEASE SAVEPOINT promo_entry');
+
           promotedEntries.push({
             waitlistId: entry.id,
             userId: entry.user_id,
@@ -1542,8 +1788,13 @@ bookingRouter.delete('/bookings/:id', requireAuth, async (req: Request, res: Res
             seatIds: promoAllocation.seatIds,
           });
         } catch (allocErr: any) {
-          if (allocErr instanceof SeatAllocationError && allocErr.code === 'INSUFFICIENT_CAPACITY') {
-            // Oversized party: remains waiting, continue checking smaller subsequent entries
+          await client.query('ROLLBACK TO SAVEPOINT promo_entry');
+          if (
+            (allocErr instanceof SeatAllocationError &&
+              (allocErr.code === 'INSUFFICIENT_CAPACITY' || allocErr.code === 'ACCESSIBLE_SEAT_UNAVAILABLE')) ||
+            allocErr?.code === '23505'
+          ) {
+            // Oversized party or duplicate active booking constraint: skip and evaluate next entry
             continue;
           }
           // Unexpected failure: rethrow so transaction rolls back atomically
@@ -2103,7 +2354,8 @@ bookingRouter.post('/trips/:id/holds/:holdId/confirm', requireAuth, async (req: 
   }
 
   const userId = req.user!.userId;
-  const idempotencyKey = req.headers['idempotency-key'] as string | undefined;
+  const rawIdempotencyKey = req.headers['idempotency-key'] as string | undefined;
+  const idempotencyKey = rawIdempotencyKey ? `hold_confirm:${tripId}:${holdId}:${rawIdempotencyKey}` : undefined;
 
   const client = await pool.connect();
   try {
@@ -2134,14 +2386,29 @@ bookingRouter.post('/trips/:id/holds/:holdId/confirm', requireAuth, async (req: 
       }
     }
 
-    // 1. Lock trip
+    // 1. Lock trip and check status & booking cutoff
     const tripRes = await client.query(
-      'SELECT id, vehicle_id, status FROM booking.shuttle_trips WHERE id = $1 FOR UPDATE',
+      'SELECT id, vehicle_id, status, booking_cutoff_at FROM booking.shuttle_trips WHERE id = $1 FOR UPDATE',
       [tripId]
     );
     if (tripRes.rows.length === 0) {
       await client.query('ROLLBACK');
       res.status(404).json({ error: { code: 'TRIP_NOT_FOUND', message: 'Trip does not exist', details: {} } });
+      return;
+    }
+    const trip = tripRes.rows[0];
+    if (trip.status !== 'scheduled') {
+      await client.query('ROLLBACK');
+      res.status(409).json({
+        error: { code: 'TRIP_NOT_BOOKABLE', message: `Trip status is '${trip.status}', confirmation not allowed`, details: {} },
+      });
+      return;
+    }
+    if (trip.booking_cutoff_at && new Date() > new Date(trip.booking_cutoff_at)) {
+      await client.query('ROLLBACK');
+      res.status(409).json({
+        error: { code: 'CUTOFF_PASSED', message: 'Booking cutoff time has passed for this trip', details: { cutoff: trip.booking_cutoff_at } },
+      });
       return;
     }
 
@@ -2192,18 +2459,20 @@ bookingRouter.post('/trips/:id/holds/:holdId/confirm', requireAuth, async (req: 
       return;
     }
 
-    // 5. Verify hold is active and unexpired
+    // 5. Verify hold is active and unexpired (persist expiration instead of rolling back)
     if (hold.status !== 'held' || new Date(hold.expires_at) <= new Date()) {
       if (hold.status === 'held') {
         await client.query("UPDATE booking.holds SET status = 'expired', updated_at = now() WHERE id = $1", [holdId]);
         await client.query("UPDATE booking.seat_holds SET status = 'expired', updated_at = now() WHERE hold_id = $1", [holdId]);
+        await client.query('COMMIT');
+      } else {
+        await client.query('ROLLBACK');
       }
-      await client.query('ROLLBACK');
       res.status(409).json({
         error: {
           code: 'HOLD_EXPIRED',
           message: 'Seat hold has expired or is no longer valid',
-          details: { status: hold.status, expiresAt: hold.expires_at },
+          details: { status: hold.status === 'held' ? 'expired' : hold.status, expiresAt: hold.expires_at },
         },
       });
       return;
@@ -2215,6 +2484,13 @@ bookingRouter.post('/trips/:id/holds/:holdId/confirm', requireAuth, async (req: 
       [holdId]
     );
     const heldSeatIds: number[] = seatsRes.rows.map((r) => r.seat_id);
+    if (heldSeatIds.length === 0) {
+      await client.query('ROLLBACK');
+      res.status(409).json({
+        error: { code: 'HOLD_EMPTY', message: 'No active held seats found for this hold', details: {} },
+      });
+      return;
+    }
 
     // 7. Create booking
     const bookingRes = await client.query(
@@ -2279,8 +2555,18 @@ bookingRouter.post('/trips/:id/holds/:holdId/confirm', requireAuth, async (req: 
   } catch (err: any) {
     await client.query('ROLLBACK');
     console.error('Hold confirmation error:', err);
+    if (err.code === '23505') {
+      res.status(409).json({
+        error: { code: 'CONFLICT', message: 'Booking or seat assignment conflict detected', details: {} },
+      });
+      return;
+    }
     res.status(500).json({
-      error: { code: 'INTERNAL_ERROR', message: 'Failed to confirm seat hold', details: { error: err.message } },
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'Failed to confirm seat hold',
+        details: process.env.NODE_ENV === 'development' ? { error: err.message } : {},
+      },
     });
   } finally {
     client.release();

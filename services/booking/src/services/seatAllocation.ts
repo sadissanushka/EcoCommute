@@ -308,8 +308,24 @@ export function findOptimalSeatAllocation(
   }
 
   // 2. Fallback: If no adjacent block is found, allocate individual seats deterministically
-  // Sort available seats: prefer non-accessible for ordinary riders if available, row ASC, col ASC
+  if (requireAccessible) {
+    const accessibleAvailable = availableSeats.filter((s) => s.is_accessible);
+    if (accessibleAvailable.length === 0) {
+      throw new SeatAllocationError(
+        'ACCESSIBLE_SEAT_UNAVAILABLE',
+        'No wheelchair-accessible seat is available on this shuttle trip',
+        409,
+        { requireAccessible: true }
+      );
+    }
+  }
+
   const fallbackCandidates = [...availableSeats].sort((a, b) => {
+    if (requireAccessible) {
+      const aAcc = a.is_accessible ? 0 : 1;
+      const bAcc = b.is_accessible ? 0 : 1;
+      if (aAcc !== bAcc) return aAcc - bAcc;
+    }
     if (a.row_no !== b.row_no) return a.row_no - b.row_no;
     return a.col_no - b.col_no;
   });
