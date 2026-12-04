@@ -1,7 +1,6 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 
-import { MapStudio } from './pages/MapStudio';
 import { Home } from './pages/Home';
 import { SeatSelection } from './pages/SeatSelection';
 import { LiveTracking } from './pages/LiveTracking';
@@ -14,7 +13,6 @@ import { BookRide } from './pages/BookRide';
 import { MyBookings } from './pages/MyBookings';
 import { DriverDashboard } from './pages/DriverDashboard';
 import { StartRide } from './pages/StartRide';
-import { RecentRides } from './pages/RecentRides';
 import { CorporatePass } from './pages/CorporatePass';
 import { CommutePreferences } from './pages/CommutePreferences';
 import { ScanPassengerPass } from './pages/ScanPassengerPass';
@@ -30,33 +28,71 @@ import {
   getAccessToken,
 } from './api/client';
 
-export const App: React.FC = () => {
-  // Navigation View State
-  const [viewMode, setViewMode] = useState<
-    | 'map'
-    | 'home'
-    | 'rides'
-    | 'booking'
-    | 'seats'
-    | 'tracking'
-    | 'wallet'
-    | 'sos'
-    | 'bookings'
-    | 'driver'
-    | 'start-ride'
-    | 'scan-pass'
-    | 'driver-nav'
-    | 'recent-rides'
-    | 'pass'
-    | 'preferences'
-    | 'settings'
-    | 'login'
-    | 'register'
-  >(() => {
-    return getCachedUser() ? 'home' : 'login';
-  });
+type ViewMode =
+  | 'home'
+  | 'rides'
+  | 'booking'
+  | 'seats'
+  | 'tracking'
+  | 'wallet'
+  | 'sos'
+  | 'bookings'
+  | 'driver'
+  | 'start-ride'
+  | 'scan-pass'
+  | 'driver-nav'
+  | 'pass'
+  | 'preferences'
+  | 'settings'
+  | 'login'
+  | 'register';
 
-  const [selectedTripId, setSelectedTripId] = useState<number>(1);
+const VALID_VIEWS = new Set<ViewMode>([
+  'home',
+  'rides',
+  'booking',
+  'seats',
+  'tracking',
+  'wallet',
+  'sos',
+  'bookings',
+  'driver',
+  'start-ride',
+  'scan-pass',
+  'driver-nav',
+  'pass',
+  'preferences',
+  'settings',
+  'login',
+  'register',
+]);
+
+function parseHashRoute(hasUser: boolean): { view: ViewMode; tripId: number | null } {
+  const raw = (typeof window !== 'undefined' ? window.location.hash : '').replace(/^#\/?/, '').trim();
+  if (!raw) {
+    return { view: hasUser ? 'home' : 'login', tripId: null };
+  }
+  const [segment, idSegment] = raw.split('/');
+  const parsedId = idSegment ? parseInt(idSegment, 10) : NaN;
+  const tripId = !isNaN(parsedId) && parsedId > 0 ? parsedId : null;
+  if (VALID_VIEWS.has(segment as ViewMode)) {
+    const view = segment as ViewMode;
+    if (!hasUser && view !== 'login' && view !== 'register') {
+      return { view: 'login', tripId: null };
+    }
+    return { view, tripId };
+  }
+  return { view: hasUser ? 'home' : 'login', tripId: null };
+}
+
+export const App: React.FC = () => {
+  const [currentUser, setCurrentUser] = useState<User | null>(() => getCachedUser());
+  const isDriverOrAdmin = currentUser?.role === 'driver' || currentUser?.role === 'admin';
+
+  // Navigation View State synchronized with URL hash
+  const initialRoute = parseHashRoute(Boolean(getCachedUser()));
+  const [viewMode, setViewMode] = useState<ViewMode>(initialRoute.view);
+  const [selectedTripId, setSelectedTripId] = useState<number | null>(initialRoute.tripId);
   const [selectedPartySize, setSelectedPartySize] = useState<number>(1);
   const [showPublishModal, setShowPublishModal] = useState<boolean>(false);
   const [settingsSubView, setSettingsSubView] = useState<'main' | 'personal-info'>('main');
@@ -71,7 +107,7 @@ export const App: React.FC = () => {
       return;
     }
     if (viewMode === 'start-ride' || viewMode === 'scan-pass' || viewMode === 'driver-nav') {
-      setViewMode('driver');
+      setViewMode(isDriverOrAdmin ? 'driver' : 'home');
       return;
     }
     if (viewMode === 'seats') {
@@ -86,12 +122,14 @@ export const App: React.FC = () => {
     message: string;
   } | null>(null);
 
-  // Authenticated User State
-  const [currentUser, setCurrentUser] = useState<User | null>(() => {
-    return getCachedUser();
-  });
+  const handleLogout = useCallback(() => {
+    clearSession();
+    setCurrentUser(null);
+    setSelectedTripId(null);
+    setViewMode('login');
+  }, []);
 
-  // Verify and sync authenticated employee session on tab mount
+  // Verify and sync authenticated employee session on tab mount & listen for expired tokens
   useEffect(() => {
     const token = getAccessToken();
 
@@ -101,19 +139,48 @@ export const App: React.FC = () => {
         .then((verifiedUser) => {
           if (verifiedUser) {
             setCurrentUser(verifiedUser);
+          } else {
+            handleLogout();
           }
         })
         .catch(() => {
           handleLogout();
         });
     }
+
+    const onAuthExpired = () => handleLogout();
+    window.addEventListener('ecocommute:auth-expired', onAuthExpired);
+    return () => window.removeEventListener('ecocommute:auth-expired', onAuthExpired);
+  }, [handleLogout]);
+
+  // Keep viewMode synced with URL hash for deep links & browser back/forward
+  useEffect(() => {
+    const onHashChange = () => {
+      const parsed = parseHashRoute(Boolean(getCachedUser()));
+      if (parsed.tripId !== null) {
+        setSelectedTripId(parsed.tripId);
+      }
+      setViewMode(parsed.view);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  const handleLogout = () => {
-    clearSession();
-    setCurrentUser(null);
-    setViewMode('login');
-  };
+  useEffect(() => {
+    const driverOnlyViews: ViewMode[] = ['driver', 'start-ride', 'scan-pass', 'driver-nav'];
+    if (currentUser && !isDriverOrAdmin && driverOnlyViews.includes(viewMode)) {
+      setViewMode('home');
+      return;
+    }
+    const tripSuffixViews: ViewMode[] = ['seats', 'tracking', 'start-ride', 'scan-pass', 'driver-nav'];
+    const nextHash =
+      selectedTripId && tripSuffixViews.includes(viewMode)
+        ? `#/${viewMode}/${selectedTripId}`
+        : `#/${viewMode}`;
+    if (window.location.hash !== nextHash) {
+      window.location.hash = nextHash;
+    }
+  }, [viewMode, selectedTripId, currentUser, isDriverOrAdmin]);
 
   const handleLoginSuccess = (user: User) => {
     setCurrentUser(user);
@@ -154,39 +221,6 @@ export const App: React.FC = () => {
           }}
           onGoToLogin={() => setViewMode('login')}
         />
-      </div>
-    );
-  }
-
-  // If on Map Studio (Primary Clean UI)
-  if (viewMode === 'map') {
-    return (
-      <div className="relative w-full h-screen overflow-hidden">
-        {/* Floating Switcher Pill & Logout in Map Studio (Top Right) */}
-        <div className="absolute top-3.5 right-4 z-40 flex items-center gap-2">
-          <button
-            onClick={() => setViewMode('home')}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-surface-container-lowest/90 backdrop-blur-md text-on-surface shadow-lg border border-outline-variant/30 text-xs font-bold hover:bg-surface-container active:scale-95 transition-all cursor-pointer"
-          >
-            <span className="material-symbols-outlined text-[16px] text-primary">
-              dashboard
-            </span>
-            <span>Commuter Hub</span>
-          </button>
-
-          <button
-            onClick={() => setViewMode('settings')}
-            title="Settings"
-            aria-label="Settings"
-            className="w-9 h-9 flex items-center justify-center rounded-full bg-surface-container-lowest/90 backdrop-blur-md text-on-surface shadow-lg border border-outline-variant/30 hover:bg-surface-container active:scale-95 transition-all cursor-pointer"
-          >
-            <span className="material-symbols-outlined text-[20px]">
-              settings
-            </span>
-          </button>
-        </div>
-
-        <MapStudio />
       </div>
     );
   }
@@ -306,7 +340,7 @@ export const App: React.FC = () => {
           />
         )}
 
-        {viewMode === 'seats' && (
+        {viewMode === 'seats' && selectedTripId !== null && (
           <SeatSelection
             tripId={selectedTripId}
             partySize={selectedPartySize}
@@ -316,9 +350,21 @@ export const App: React.FC = () => {
           />
         )}
 
+        {viewMode === 'seats' && selectedTripId === null && (
+          <BookRide
+            onSelectTrip={(tripId, partySize) => {
+              setSelectedTripId(tripId);
+              setSelectedPartySize(partySize || 1);
+              setViewMode('seats');
+            }}
+            onNavigateHome={() => setViewMode('home')}
+            onNavigateToBookings={() => setViewMode('bookings')}
+          />
+        )}
+
         {viewMode === 'tracking' && (
           <LiveTracking
-            tripId={selectedTripId || undefined}
+            tripId={selectedTripId ?? undefined}
             onOpenSos={() => setViewMode('sos')}
             onBack={() => setViewMode('home')}
             onNavigateToBooking={() => setViewMode('booking')}
@@ -341,40 +387,47 @@ export const App: React.FC = () => {
           />
         )}
 
-        {viewMode === 'driver' && (
+        {viewMode === 'driver' && isDriverOrAdmin && (
           <DriverDashboard
             onPublishClick={() => setShowPublishModal(true)}
-            onStartRideClick={() => setViewMode('start-ride')}
-            onScanPassClick={() => setViewMode('scan-pass')}
-            onNavigationClick={() => setViewMode('driver-nav')}
+            onStartRideClick={(tripId?: number) => {
+              if (tripId) setSelectedTripId(tripId);
+              setViewMode('start-ride');
+            }}
+            onScanPassClick={(tripId?: number) => {
+              if (tripId) setSelectedTripId(tripId);
+              setViewMode('scan-pass');
+            }}
+            onNavigationClick={(tripId?: number) => {
+              if (tripId) setSelectedTripId(tripId);
+              setViewMode('driver-nav');
+            }}
           />
         )}
 
-        {viewMode === 'start-ride' && (
+        {viewMode === 'start-ride' && isDriverOrAdmin && (
           <StartRide
+            tripId={selectedTripId ?? undefined}
             onBack={() => setViewMode('driver')}
             onScanPassClick={() => setViewMode('scan-pass')}
             onNavigationClick={() => setViewMode('driver-nav')}
           />
         )}
 
-        {viewMode === 'scan-pass' && (
+        {viewMode === 'scan-pass' && isDriverOrAdmin && (
           <ScanPassengerPass
+            tripId={selectedTripId ?? undefined}
             onBack={() => setViewMode('driver')}
             onNavigateToNavigation={() => setViewMode('driver-nav')}
           />
         )}
 
-        {viewMode === 'driver-nav' && (
+        {viewMode === 'driver-nav' && isDriverOrAdmin && (
           <ActiveDriverNavigation
             onBack={() => setViewMode('driver')}
             onScanPassClick={() => setViewMode('scan-pass')}
-            tripId={selectedTripId}
+            tripId={selectedTripId ?? undefined}
           />
-        )}
-
-        {viewMode === 'recent-rides' && (
-          <RecentRides onBack={() => setViewMode('home')} />
         )}
 
         {viewMode === 'pass' && (
@@ -429,18 +482,20 @@ export const App: React.FC = () => {
             <span className="text-[11px] mt-0.5">Home</span>
           </button>
 
-          <button
-            onClick={() => setViewMode('driver')}
-            className={`flex-1 flex flex-col items-center justify-center py-1 transition-all ${viewMode === 'driver' || viewMode === 'start-ride' || viewMode === 'scan-pass' || viewMode === 'driver-nav'
-              ? 'text-primary font-bold'
-              : 'text-on-surface-variant'
-              }`}
-          >
-            <span className="material-symbols-outlined text-[22px]">
-              directions_car
-            </span>
-            <span className="text-[11px] mt-0.5">Driver</span>
-          </button>
+          {isDriverOrAdmin && (
+            <button
+              onClick={() => setViewMode('driver')}
+              className={`flex-1 flex flex-col items-center justify-center py-1 transition-all ${viewMode === 'driver' || viewMode === 'start-ride' || viewMode === 'scan-pass' || viewMode === 'driver-nav'
+                ? 'text-primary font-bold'
+                : 'text-on-surface-variant'
+                }`}
+            >
+              <span className="material-symbols-outlined text-[22px]">
+                directions_car
+              </span>
+              <span className="text-[11px] mt-0.5">Driver</span>
+            </button>
+          )}
 
           <button
             onClick={() => setViewMode('bookings')}
