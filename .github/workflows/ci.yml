@@ -99,6 +99,20 @@ jobs:
           npm run lint
           npm test
 
+      # Runs last: it loads docker/initdb.sql (auth.credentials is not yet in the migration
+      # pipeline) and docker/seed.sql, whose users, shuttle trips and corridors the safety
+      # integration tests (OTP, SOS, WebSocket rooms) depend on.
+      - name: Verify Safety & Real-time Tracking Service
+        env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/corporate_shuttle
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f docker/initdb.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f docker/seed.sql
+          cd services/safety
+          npm ci
+          npm run lint
+          npm test
+
   docker-verify:
     name: Docker Compose Build Verification
     runs-on: ubuntu-latest
