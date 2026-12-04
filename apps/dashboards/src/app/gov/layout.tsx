@@ -6,5 +6,9 @@ export default function GovLayout({
 }: {
   children: React.ReactNode;
 }) {
-  return <DashboardLayout>{children}</DashboardLayout>;
+  return (
+    <DashboardLayout allowedRoles={['policymaker', 'admin']}>
+      {children}
+    </DashboardLayout>
+  );
 }

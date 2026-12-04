@@ -338,3 +338,149 @@ analyticsRouter.get('/export', async (req: Request, res: Response) => {
     });
   }
 });
+
+/**
+ * GET /analytics/employees
+ * Returns real enrolled corporate users and confirmed/boarded booking counts for caller's company.
+ */
+analyticsRouter.get('/employees', async (req: Request, res: Response) => {
+  try {
+    const companyId = resolveAdminCompanyId(req, res);
+    if (!companyId) return;
+
+    const [companyRes, usersRes] = await Promise.all([
+      pool.query(
+        `SELECT id, name, email_domains AS "emailDomains"
+         FROM core.companies
+         WHERE id = $1`,
+        [companyId]
+      ),
+      pool.query(
+        `SELECT
+           u.id,
+           u.full_name AS "fullName",
+           u.email,
+           u.role,
+           u.phone,
+           u.corporate_verified AS "corporateVerified",
+           u.created_at AS "createdAt",
+           COUNT(b.id) FILTER (WHERE b.status IN ('confirmed', 'boarded'))::INT AS "activeBookingsCount"
+         FROM core.users u
+         LEFT JOIN booking.bookings b ON b.user_id = u.id
+         WHERE u.company_id = $1
+         GROUP BY u.id, u.full_name, u.email, u.role, u.phone, u.corporate_verified, u.created_at
+         ORDER BY u.full_name ASC`,
+        [companyId]
+      ),
+    ]);
+
+    res.json({
+      data: {
+        companyId,
+        companyName: companyRes.rows[0]?.name || null,
+        employees: usersRes.rows,
+      },
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      error: {
+        code: 'DATABASE_ERROR',
+        message: process.env.NODE_ENV === 'production' ? 'Failed to fetch corporate employee roster' : err.message,
+        details: {},
+      },
+    });
+  }
+});
+
+const ConsentUpdateSchema = z.object({
+  sharedForUrbanPlanning: z.boolean(),
+});
+
+/**
+ * GET /analytics/consent
+ * Returns organization profile and urban planning data-sharing consent settings.
+ */
+analyticsRouter.get('/consent', async (req: Request, res: Response) => {
+  try {
+    const companyId = resolveAdminCompanyId(req, res);
+    if (!companyId) return;
+
+    const result = await pool.query(
+      `SELECT
+         c.id AS "companyId",
+         c.name AS "companyName",
+         c.email_domains AS "emailDomains",
+         COALESCE(cc.shared_for_urban_planning, true) AS "sharedForUrbanPlanning",
+         cc.consented_at AS "consentedAt",
+         cc.updated_at AS "updatedAt"
+       FROM core.companies c
+       LEFT JOIN analytics.company_consent cc ON cc.company_id = c.id
+       WHERE c.id = $1`,
+      [companyId]
+    );
+
+    if (result.rows.length === 0) {
+      res.status(404).json({
+        error: { code: 'COMPANY_NOT_FOUND', message: 'Company record not found', details: {} },
+      });
+      return;
+    }
+
+    res.json({ data: result.rows[0] });
+  } catch (err: any) {
+    res.status(500).json({
+      error: {
+        code: 'DATABASE_ERROR',
+        message: process.env.NODE_ENV === 'production' ? 'Failed to fetch company consent settings' : err.message,
+        details: {},
+      },
+    });
+  }
+});
+
+/**
+ * PUT /analytics/consent
+ * Updates whether company commute flows may be aggregated into differential privacy planning queries.
+ */
+analyticsRouter.put('/consent', async (req: Request, res: Response) => {
+  try {
+    const companyId = resolveAdminCompanyId(req, res);
+    if (!companyId) return;
+
+    const parsed = ConsentUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'sharedForUrbanPlanning boolean is required',
+          details: parsed.error.flatten().fieldErrors,
+        },
+      });
+      return;
+    }
+
+    const result = await pool.query(
+      `INSERT INTO analytics.company_consent (company_id, shared_for_urban_planning, consented_at, updated_at)
+       VALUES ($1, $2, now(), now())
+       ON CONFLICT (company_id) DO UPDATE SET
+         shared_for_urban_planning = EXCLUDED.shared_for_urban_planning,
+         updated_at = now()
+       RETURNING
+         company_id AS "companyId",
+         shared_for_urban_planning AS "sharedForUrbanPlanning",
+         consented_at AS "consentedAt",
+         updated_at AS "updatedAt"`,
+      [companyId, parsed.data.sharedForUrbanPlanning]
+    );
+
+    res.json({ data: result.rows[0] });
+  } catch (err: any) {
+    res.status(500).json({
+      error: {
+        code: 'DATABASE_ERROR',
+        message: process.env.NODE_ENV === 'production' ? 'Failed to update company consent settings' : err.message,
+        details: {},
+      },
+    });
+  }
+});
