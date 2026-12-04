@@ -16,6 +16,7 @@ import {
   Sun,
   Moon,
   TrendingUp,
+  ShieldAlert,
 } from 'lucide-react';
 
 interface DashboardLayoutProps {
@@ -57,6 +58,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children }) =>
     { label: 'Employee Directory', href: '/admin/directory', icon: Users },
     { label: 'Fleet Management', href: '/admin/fleet', icon: Bus },
     { label: 'Trips & Manifests', href: '/admin/trips-manifests', icon: ReceiptText },
+    { label: 'Safety Center', href: '/admin/safety', icon: ShieldAlert },
     { label: 'Carbon & ESG Reports', href: '/admin/carbon-esg', icon: Leaf },
     { label: 'Government Analytics', href: '/gov/analytics', icon: Landmark },
     { label: 'Settings', href: '/admin/settings', icon: SettingsIcon },
