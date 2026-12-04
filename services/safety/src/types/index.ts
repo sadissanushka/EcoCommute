@@ -1,7 +1,6 @@
 import { z } from 'zod';
 
 export type UserRole = 'employee' | 'driver' | 'admin' | 'policymaker';
-export type TripKind = 'carpool' | 'shuttle';
 export type AnomalyLevel = 'warning' | 'admin_alert' | 'auto_sos' | 'stall' | 'trip_end';
 export type SosTrigger = 'manual' | 'auto_anomaly';
 export type SosStatus = 'open' | 'acknowledged' | 'resolved';
@@ -15,24 +14,30 @@ export interface AuthUser {
 
 export interface WsTicket {
   ticket: string;
-  userId: number;
-  email: string;
-  role: UserRole;
-  companyId: number;
+  user: AuthUser;
   expiresAt: number; // Unix timestamp ms
 }
 
-// Client -> Server Message Schemas
-export const JoinMessageSchema = z.object({
-  v: z.literal(1),
-  type: z.literal('join'),
-  tripId: z.number().int().positive(),
-});
+// ---- Client -> Server WebSocket messages (protocol v1) ----
+
+const id = z.number().int().positive();
+
+/** Join a trip room by core trip id, or by booking shuttle trip id (mirrored into core.trips). */
+export const JoinMessageSchema = z
+  .object({
+    v: z.literal(1),
+    type: z.literal('join'),
+    tripId: id.optional(),
+    shuttleTripId: id.optional(),
+  })
+  .refine((m) => (m.tripId === undefined) !== (m.shuttleTripId === undefined), {
+    message: 'Provide exactly one of tripId or shuttleTripId',
+  });
 
 export const LocationMessageSchema = z.object({
   v: z.literal(1),
   type: z.literal('location'),
-  tripId: z.number().int().positive(),
+  tripId: id,
   lat: z.number().min(-90).max(90),
   lng: z.number().min(-180).max(180),
   speed: z.number().min(0).optional(),
@@ -41,25 +46,17 @@ export const LocationMessageSchema = z.object({
   recordedAt: z.string().datetime().optional(),
 });
 
-export const PingMessageSchema = z.object({
-  v: z.literal(1),
-  type: z.literal('ping'),
-});
-
 export const SosMessageSchema = z.object({
   v: z.literal(1),
   type: z.literal('sos'),
-  tripId: z.number().int().positive(),
+  tripId: id,
   lat: z.number().min(-90).max(90).optional(),
   lng: z.number().min(-180).max(180).optional(),
   note: z.string().max(500).optional(),
 });
 
-export type ClientMessage =
-  | z.infer<typeof JoinMessageSchema>
-  | z.infer<typeof LocationMessageSchema>
-  | z.infer<typeof PingMessageSchema>
-  | z.infer<typeof SosMessageSchema>;
+export const LeaveMessageSchema = z.object({ v: z.literal(1), type: z.literal('leave'), tripId: id });
+export const AdminSubscribeSchema = z.object({ v: z.literal(1), type: z.literal('subscribe_admin') });
 
 export interface ParticipantState {
   userId: number;
@@ -72,19 +69,4 @@ export interface ParticipantState {
     accuracy?: number;
     recordedAt: string;
   };
-}
-
-export interface RouteBoundary {
-  tripId: number;
-  points: [number, number][]; // [ [lng, lat], ... ]
-  mildThresholdM: number;
-  severeThresholdM: number;
-}
-
-export interface AnomalyEvaluation {
-  level: 'normal' | 'warning' | 'admin_alert' | 'auto_sos';
-  distanceM: number;
-  consecutiveMild: number;
-  consecutiveSevere: number;
-  escalated: boolean;
 }

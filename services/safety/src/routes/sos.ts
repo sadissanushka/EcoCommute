@@ -1,24 +1,14 @@
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { sosService } from '../services/sosService';
-import { verifyJwtToken } from './ticket';
+import { authenticate, currentUser, requireRole } from '../middleware/auth';
+import { canAccessTrip, getTrip } from '../services/tripRegistry';
 
 export const sosRouter = Router();
 
-// Middleware to extract authenticated user from Authorization header
-function authenticate(req: Request, res: Response, next: () => void) {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'UNAUTHORIZED', message: 'Bearer token required' });
-  }
-  const token = authHeader.split(' ')[1];
-  const user = verifyJwtToken(token);
-  if (!user) {
-    return res.status(401).json({ error: 'UNAUTHORIZED', message: 'Invalid token' });
-  }
-  (req as any).user = user;
-  next();
-}
+const wrap =
+  (fn: (req: Request, res: Response) => Promise<unknown>) => (req: Request, res: Response, next: NextFunction) =>
+    fn(req, res).catch(next);
 
 const TriggerSosSchema = z.object({
   tripId: z.number().int().positive().optional(),
@@ -27,89 +17,82 @@ const TriggerSosSchema = z.object({
   note: z.string().max(500).optional(),
 });
 
-const ResolveSosSchema = z.object({
-  note: z.string().min(3).max(1000),
-});
+const ResolveSosSchema = z.object({ note: z.string().trim().min(3).max(1000) });
 
-/**
- * POST /sos
- * Triggers manual emergency SOS event.
- */
-sosRouter.post('/', authenticate, async (req: Request, res: Response) => {
-  const user = (req as any).user;
-  const parseResult = TriggerSosSchema.safeParse(req.body);
-  if (!parseResult.success) {
-    return res.status(400).json({ error: 'INVALID_INPUT', message: parseResult.error.message });
-  }
+sosRouter.use(authenticate);
 
-  const { tripId, lat, lng, note } = parseResult.data;
+/** POST /sos: manual SOS. If a tripId is given the caller must be a participant of that trip. */
+sosRouter.post(
+  '/',
+  wrap(async (req, res) => {
+    const user = currentUser(res);
+    const parsed = TriggerSosSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'INVALID_INPUT', message: parsed.error.issues[0].message });
+    const { tripId, lat, lng, note } = parsed.data;
 
-  const event = await sosService.triggerSos({
-    tripId,
-    userId: user.id,
-    trigger: 'manual',
-    lat,
-    lng,
-    companyId: user.companyId,
-    note,
-  });
+    let companyId = user.companyId;
+    if (tripId) {
+      const trip = await getTrip(tripId);
+      if (!trip) return res.status(404).json({ error: 'TRIP_NOT_FOUND', message: 'Trip does not exist' });
+      if (!(await canAccessTrip(trip, user))) {
+        return res.status(403).json({ error: 'FORBIDDEN', message: 'Not a participant of this trip' });
+      }
+      companyId = trip.companyId ?? companyId;
+    }
 
-  return res.status(201).json({
-    status: 'success',
-    event,
-    message: 'Emergency SOS activated. Safety dispatchers have been notified.',
-  });
-});
+    const { event, created } = await sosService.triggerSos({
+      tripId: tripId ?? null, userId: user.id, companyId, trigger: 'manual', lat, lng, note,
+    });
+    return res.status(created ? 201 : 200).json({
+      status: created ? 'created' : 'already_open',
+      event,
+      message: 'Emergency SOS active. Your company safety coordinators have been alerted.',
+    });
+  })
+);
 
-/**
- * POST /sos/:id/ack
- * Acknowledges open SOS event (Admin only).
- */
-sosRouter.post('/:id/ack', authenticate, async (req: Request, res: Response) => {
-  const user = (req as any).user;
-  const id = parseInt(req.params.id, 10);
-  if (isNaN(id)) {
-    return res.status(400).json({ error: 'INVALID_ID', message: 'Invalid SOS event ID' });
-  }
+/** GET /sos/mine: caller's open/acknowledged SOS events. */
+sosRouter.get(
+  '/mine',
+  wrap(async (_req, res) => {
+    const events = await sosService.getMyOpenEvents(currentUser(res).id);
+    res.json({ count: events.length, events });
+  })
+);
 
-  const event = await sosService.acknowledgeSos(id, user.id);
-  if (!event) {
-    return res.status(404).json({ error: 'NOT_FOUND', message: 'SOS event not found' });
-  }
+/** GET /sos/active: company admin view of open/acknowledged events. */
+sosRouter.get(
+  '/active',
+  requireRole('admin'),
+  wrap(async (_req, res) => {
+    const events = await sosService.getActiveEvents(currentUser(res).companyId);
+    res.json({ count: events.length, events });
+  })
+);
 
-  return res.status(200).json({ status: 'acknowledged', event });
-});
+sosRouter.post(
+  '/:id/ack',
+  requireRole('admin'),
+  wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'INVALID_ID', message: 'Invalid SOS id' });
+    const event = await sosService.acknowledgeSos(id, currentUser(res).companyId);
+    if (!event) return res.status(404).json({ error: 'NOT_FOUND', message: 'No open SOS with this id in your company' });
+    res.json({ status: 'acknowledged', event });
+  })
+);
 
-/**
- * POST /sos/:id/resolve
- * Resolves SOS event with incident resolution note (Admin only).
- */
-sosRouter.post('/:id/resolve', authenticate, async (req: Request, res: Response) => {
-  const user = (req as any).user;
-  const id = parseInt(req.params.id, 10);
-  if (isNaN(id)) {
-    return res.status(400).json({ error: 'INVALID_ID', message: 'Invalid SOS event ID' });
-  }
-
-  const parseResult = ResolveSosSchema.safeParse(req.body);
-  if (!parseResult.success) {
-    return res.status(400).json({ error: 'INVALID_NOTE', message: 'Resolution note required' });
-  }
-
-  const event = await sosService.resolveSos(id, user.id, parseResult.data.note);
-  if (!event) {
-    return res.status(404).json({ error: 'NOT_FOUND', message: 'SOS event not found' });
-  }
-
-  return res.status(200).json({ status: 'resolved', event });
-});
-
-/**
- * GET /sos/active
- * Lists open or acknowledged SOS events.
- */
-sosRouter.get('/active', authenticate, async (req: Request, res: Response) => {
-  const user = (req as any).user;
-  const events = await sosService.getActiveEvents(user.companyId);
-  return res.status(200).json({ count: events.length, events });
-});
+sosRouter.post(
+  '/:id/resolve',
+  requireRole('admin'),
+  wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'INVALID_ID', message: 'Invalid SOS id' });
+    const parsed = ResolveSosSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'INVALID_NOTE', message: 'Resolution note (3-1000 chars) required' });
+    const user = currentUser(res);
+    const event = await sosService.resolveSos(id, user.id, user.companyId, parsed.data.note);
+    if (!event) return res.status(404).json({ error: 'NOT_FOUND', message: 'No unresolved SOS with this id in your company' });
+    res.json({ status: 'resolved', event });
+  })
+);

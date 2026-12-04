@@ -163,6 +163,14 @@ services:
       DB_NAME: corporate_shuttle
       JWT_SECRET: super-secret-jwt-key-for-dev-change-in-prod-2026!
       NODE_ENV: production
+      # Set SMTP_* in a root .env to deliver OTP/SOS emails; unset = emails go to the service log
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      MAIL_FROM: ${MAIL_FROM:-EcoCommute Safety <no-reply@ecocommute.local>}
+      TRACKING_RETENTION_DAYS: ${TRACKING_RETENTION_DAYS:-30}
     ports:
       - "14400:4400"
     healthcheck:

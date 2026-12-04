@@ -5,220 +5,179 @@ import { SosStatus, SosTrigger } from '../types';
 
 export interface SosEvent {
   id: number;
-  tripId?: number | null;
+  tripId: number | null;
   userId: number;
+  userName?: string;
   trigger: SosTrigger;
-  lat?: number;
-  lng?: number;
+  lat: number | null;
+  lng: number | null;
   status: SosStatus;
-  createdAt: Date;
-  resolvedAt?: Date | null;
+  createdAt: string;
+  resolvedAt?: string | null;
   resolvedBy?: number | null;
-  note?: string | null;
+  note: string | null;
 }
 
-// In-memory fallback for offline test environments
-export const inMemorySosEvents: SosEvent[] = [];
+const SELECT_EVENT = `
+  SELECT s.id, s.trip_id, s.user_id, u.full_name AS user_name, s.trigger, s.status, s.created_at,
+         s.resolved_at, s.resolved_by, s.note,
+         ST_Y(s.geom) AS lat, ST_X(s.geom) AS lng
+  FROM safety.sos_events s
+  JOIN core.users u ON u.id = s.user_id`;
+
+function mapEvent(row: any): SosEvent {
+  return {
+    id: Number(row.id),
+    tripId: row.trip_id === null ? null : Number(row.trip_id),
+    userId: Number(row.user_id),
+    userName: row.user_name,
+    trigger: row.trigger,
+    lat: row.lat === null ? null : Number(row.lat),
+    lng: row.lng === null ? null : Number(row.lng),
+    status: row.status,
+    createdAt: new Date(row.created_at).toISOString(),
+    resolvedAt: row.resolved_at ? new Date(row.resolved_at).toISOString() : null,
+    resolvedBy: row.resolved_by === null ? null : Number(row.resolved_by),
+    note: row.note,
+  };
+}
+
+async function fetchEvent(id: number): Promise<SosEvent | null> {
+  const res = await pool.query(`${SELECT_EVENT} WHERE s.id = $1`, [id]);
+  return res.rows.length ? mapEvent(res.rows[0]) : null;
+}
 
 export class SosService {
+  /**
+   * Opens an SOS event, or returns the user's already-open event on the same trip
+   * (idempotent: a double-tap or a manual SOS during an auto-SOS does not create duplicates).
+   * Fans out to the trip room and company admins, and emails the user's emergency contact.
+   */
   public async triggerSos(params: {
-    tripId?: number | null;
+    tripId: number | null;
     userId: number;
+    companyId: number;
     trigger: SosTrigger;
     lat?: number;
     lng?: number;
-    companyId?: number;
     note?: string;
-  }): Promise<SosEvent> {
-    const { tripId, userId, trigger, lat, lng, companyId, note } = params;
+  }): Promise<{ event: SosEvent; created: boolean }> {
+    const { tripId, userId, companyId, trigger, lat, lng } = params;
+    const hasPoint = typeof lat === 'number' && typeof lng === 'number';
+    const note =
+      params.note ||
+      (trigger === 'manual' ? 'Manual SOS raised by trip participant' : 'Automatic SOS: severe sustained route deviation');
 
-    // Check for existing open event to maintain idempotency
-    const existing = inMemorySosEvents.find(
-      (e) => e.tripId === tripId && e.userId === userId && e.status === 'open'
+    // Trip-bound SOS: the partial unique index makes this race-free. Trip-less SOS: dedupe in SQL.
+    const insert = await pool.query(
+      `INSERT INTO safety.sos_events (trip_id, user_id, trigger, geom, note)
+       SELECT $1, $2, $3,
+              CASE WHEN $4::float8 IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint($4::float8, $5::float8), 4326) END,
+              $6
+       WHERE $1::bigint IS NOT NULL OR NOT EXISTS (
+         SELECT 1 FROM safety.sos_events WHERE user_id = $2 AND trip_id IS NULL AND status = 'open')
+       ON CONFLICT (user_id, trip_id) WHERE status = 'open' AND trip_id IS NOT NULL DO NOTHING
+       RETURNING id`,
+      [tripId, userId, trigger, hasPoint ? lng : null, hasPoint ? lat : null, note]
     );
-    if (existing) {
-      return existing;
-    }
 
-    let event: SosEvent = {
-      id: Date.now(),
-      tripId,
-      userId,
-      trigger,
-      lat,
-      lng,
-      status: 'open',
-      createdAt: new Date(),
-      note: note || (trigger === 'manual' ? 'Manual SOS triggered by passenger/driver' : 'Automatic SOS triggered by severe deviation'),
-    };
-
-    try {
-      const pointSql = lat && lng ? `ST_SetSRID(ST_MakePoint($4, $5), 4326)` : `NULL`;
-      const insertRes = await pool.query(
-        `INSERT INTO safety.sos_events (trip_id, user_id, trigger, geom, note)
-         VALUES ($1, $2, $3, ${pointSql}, $6)
-         RETURNING id, trip_id, user_id, trigger, status, created_at, note`,
-        [tripId, userId, trigger, lng, lat, note]
+    if (insert.rows.length === 0) {
+      const existing = await pool.query(
+        `${SELECT_EVENT} WHERE s.user_id = $1 AND s.trip_id IS NOT DISTINCT FROM $2::bigint AND s.status = 'open'
+         ORDER BY s.created_at DESC LIMIT 1`,
+        [userId, tripId]
       );
-      if (insertRes.rows.length > 0) {
-        const row = insertRes.rows[0];
-        event = {
-          id: Number(row.id),
-          tripId: row.trip_id ? Number(row.trip_id) : null,
-          userId: Number(row.user_id),
-          trigger: row.trigger,
-          lat,
-          lng,
-          status: row.status,
-          createdAt: row.created_at,
-          note: row.note,
-        };
-      }
-    } catch {
-      // offline fallback
-      inMemorySosEvents.push(event);
+      return { event: mapEvent(existing.rows[0]), created: false };
     }
 
-    // 1. Fan out via WebSocket to trip room
-    if (tripId) {
-      roomManager.broadcastToRoom(`trip:${tripId}`, {
-        v: 1,
-        type: 'sos',
-        eventId: event.id,
-        tripId,
-        userId,
-        trigger,
-        lat,
-        lng,
-        status: 'open',
-        timestamp: event.createdAt.toISOString(),
-      });
-    }
+    const event = (await fetchEvent(Number(insert.rows[0].id)))!;
 
-    // 2. Fan out to company safety admins
-    if (companyId) {
-      roomManager.broadcastToRoom(`company-admins:${companyId}`, {
-        v: 1,
-        type: 'sos_admin_alert',
-        eventId: event.id,
-        tripId,
-        userId,
-        trigger,
-        lat,
-        lng,
-        status: 'open',
-        timestamp: event.createdAt.toISOString(),
-      });
-    }
+    const payload = { v: 1, type: 'sos', eventId: event.id, tripId, userId, userName: event.userName, trigger,
+      lat: event.lat, lng: event.lng, status: event.status, note: event.note, timestamp: event.createdAt };
+    if (tripId) roomManager.broadcastToRoom(`trip:${tripId}`, payload);
+    roomManager.broadcastToRoom(`company-admins:${companyId}`, { ...payload, type: 'sos_admin_alert' });
 
-    // 3. Dispatch alert to emergency contacts
+    await this.notifyEmergencyContact(event);
+    return { event, created: true };
+  }
+
+  private async notifyEmergencyContact(event: SosEvent): Promise<void> {
     try {
-      const prefRes = await pool.query(
-        `SELECT emergency_contact_email, emergency_contact_name 
-         FROM safety.safety_preferences WHERE user_id = $1`,
-        [userId]
+      const pref = await pool.query(
+        `SELECT emergency_contact_email, emergency_contact_name
+         FROM safety.safety_preferences WHERE user_id = $1 AND emergency_contact_email IS NOT NULL`,
+        [event.userId]
       );
-      if (prefRes.rows.length > 0 && prefRes.rows[0].emergency_contact_email) {
-        await mailerService.sendMail({
-          to: prefRes.rows[0].emergency_contact_email,
-          subject: 'EMERGENCY: SOS Alert Triggered on EcoCommute',
-          text: `An emergency SOS alert was activated for your contact on trip #${tripId}. Current coordinates: lat=${lat}, lng=${lng}. Safety coordinators have been notified.`,
-        });
-      }
-    } catch {
-      // ignore
+      if (!pref.rows.length) return;
+      const where =
+        event.lat !== null ? `Last known position: https://www.openstreetmap.org/?mlat=${event.lat}&mlon=${event.lng}#map=17/${event.lat}/${event.lng}` : 'No GPS position was available.';
+      await mailerService.sendMail({
+        to: pref.rows[0].emergency_contact_email,
+        subject: `EMERGENCY: ${event.userName} raised an SOS on EcoCommute`,
+        text:
+          `Hello ${pref.rows[0].emergency_contact_name || ''},\n\n` +
+          `${event.userName} triggered an emergency SOS${event.tripId ? ` on trip #${event.tripId}` : ''} at ${event.createdAt}.\n` +
+          `${where}\n\nTheir company's safety coordinators have been alerted.`,
+      });
+    } catch (err: any) {
+      // Contact notification must never block the SOS itself; failures are logged for follow-up.
+      console.error(`[SosService] Emergency contact notification failed for SOS #${event.id}:`, err.message);
     }
+  }
 
+  /** Admin transition: open -> acknowledged. Scoped to the admin's company. */
+  public async acknowledgeSos(eventId: number, companyId: number): Promise<SosEvent | null> {
+    const res = await pool.query(
+      `UPDATE safety.sos_events s SET status = 'acknowledged'
+       FROM core.users u
+       WHERE s.id = $1 AND u.id = s.user_id AND u.company_id = $2 AND s.status = 'open'
+       RETURNING s.id`,
+      [eventId, companyId]
+    );
+    if (!res.rows.length) return null;
+    const event = await fetchEvent(eventId);
+    this.broadcastStatus(event!, companyId);
     return event;
   }
 
-  public async acknowledgeSos(eventId: number, adminUserId: number): Promise<SosEvent | null> {
-    try {
-      const res = await pool.query(
-        `UPDATE safety.sos_events 
-         SET status = 'acknowledged' 
-         WHERE id = $1 
-         RETURNING id, trip_id, user_id, trigger, status, created_at, note`,
-        [eventId]
-      );
-      if (res.rows.length > 0) {
-        const row = res.rows[0];
-        return {
-          id: Number(row.id),
-          tripId: row.trip_id ? Number(row.trip_id) : null,
-          userId: Number(row.user_id),
-          trigger: row.trigger,
-          status: row.status,
-          createdAt: row.created_at,
-          note: row.note,
-        };
-      }
-    } catch {
-      const mem = inMemorySosEvents.find((e) => e.id === eventId);
-      if (mem) {
-        mem.status = 'acknowledged';
-        return mem;
-      }
-    }
-    return null;
+  /** Admin transition: open|acknowledged -> resolved, with incident note. */
+  public async resolveSos(eventId: number, adminUserId: number, companyId: number, note: string): Promise<SosEvent | null> {
+    const res = await pool.query(
+      `UPDATE safety.sos_events s
+       SET status = 'resolved', resolved_at = now(), resolved_by = $3,
+           note = COALESCE(s.note || E'\\n', '') || 'Resolution: ' || $4
+       FROM core.users u
+       WHERE s.id = $1 AND u.id = s.user_id AND u.company_id = $2 AND s.status <> 'resolved'
+       RETURNING s.id`,
+      [eventId, companyId, adminUserId, note]
+    );
+    if (!res.rows.length) return null;
+    const event = await fetchEvent(eventId);
+    this.broadcastStatus(event!, companyId);
+    return event;
   }
 
-  public async resolveSos(eventId: number, adminUserId: number, note: string): Promise<SosEvent | null> {
-    try {
-      const res = await pool.query(
-        `UPDATE safety.sos_events 
-         SET status = 'resolved', resolved_at = now(), resolved_by = $2, note = $3 
-         WHERE id = $1 
-         RETURNING id, trip_id, user_id, trigger, status, created_at, resolved_at, resolved_by, note`,
-        [eventId, adminUserId, note]
-      );
-      if (res.rows.length > 0) {
-        const row = res.rows[0];
-        return {
-          id: Number(row.id),
-          tripId: row.trip_id ? Number(row.trip_id) : null,
-          userId: Number(row.user_id),
-          trigger: row.trigger,
-          status: row.status,
-          createdAt: row.created_at,
-          resolvedAt: row.resolved_at,
-          resolvedBy: row.resolved_by ? Number(row.resolved_by) : null,
-          note: row.note,
-        };
-      }
-    } catch {
-      const mem = inMemorySosEvents.find((e) => e.id === eventId);
-      if (mem) {
-        mem.status = 'resolved';
-        mem.resolvedAt = new Date();
-        mem.resolvedBy = adminUserId;
-        mem.note = note;
-        return mem;
-      }
-    }
-    return null;
+  private broadcastStatus(event: SosEvent, companyId: number) {
+    const payload = { v: 1, type: 'sos_status', eventId: event.id, tripId: event.tripId, status: event.status,
+      resolvedAt: event.resolvedAt, timestamp: new Date().toISOString() };
+    if (event.tripId) roomManager.broadcastToRoom(`trip:${event.tripId}`, payload);
+    roomManager.broadcastToRoom(`company-admins:${companyId}`, payload);
   }
 
-  public async getActiveEvents(companyId?: number): Promise<SosEvent[]> {
-    try {
-      const res = await pool.query(
-        `SELECT id, trip_id, user_id, trigger, status, created_at, note 
-         FROM safety.sos_events 
-         WHERE status IN ('open', 'acknowledged') 
-         ORDER BY created_at DESC`
-      );
-      return res.rows.map((row) => ({
-        id: Number(row.id),
-        tripId: row.trip_id ? Number(row.trip_id) : null,
-        userId: Number(row.user_id),
-        trigger: row.trigger,
-        status: row.status,
-        createdAt: row.created_at,
-        note: row.note,
-      }));
-    } catch {
-      return inMemorySosEvents.filter((e) => e.status === 'open' || e.status === 'acknowledged');
-    }
+  public async getActiveEvents(companyId: number): Promise<SosEvent[]> {
+    const res = await pool.query(
+      `${SELECT_EVENT} WHERE u.company_id = $1 AND s.status IN ('open', 'acknowledged') ORDER BY s.created_at DESC`,
+      [companyId]
+    );
+    return res.rows.map(mapEvent);
+  }
+
+  public async getMyOpenEvents(userId: number): Promise<SosEvent[]> {
+    const res = await pool.query(
+      `${SELECT_EVENT} WHERE s.user_id = $1 AND s.status IN ('open', 'acknowledged') ORDER BY s.created_at DESC`,
+      [userId]
+    );
+    return res.rows.map(mapEvent);
   }
 }
 

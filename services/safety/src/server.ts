@@ -1,113 +1,76 @@
-import express from 'express';
+import express, { NextFunction, Request, Response } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import http from 'http';
-import { WebSocketServer, WebSocket } from 'ws';
-import url from 'url';
+import { WebSocketServer } from 'ws';
 import { config } from './config';
 import { healthRouter } from './routes/health';
-import { ticketRouter, redeemTicket, verifyJwtToken } from './routes/ticket';
+import { ticketRouter, redeemTicket } from './routes/ticket';
 import { otpRouter } from './routes/otp';
 import { sosRouter } from './routes/sos';
+import { safetyRouter } from './routes/safety';
+import { verifyJwtToken } from './middleware/auth';
 import { AuthUser } from './types';
 import { handleWebSocketMessage } from './websocket/handler';
-import { roomManager } from './websocket/rooms';
+import { ConnectedSocket, roomManager } from './websocket/rooms';
 
 export const app = express();
 
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '2mb' })); // corridors from the routing engine can be large
 app.use(express.static('public'));
 
-// Routes
+// Public routes
 app.use('/', healthRouter);
-app.use('/safety', ticketRouter);
 app.use('/safety/otp', otpRouter);
 app.use('/otp', otpRouter);
+// Authenticated routes (each router enforces its own auth)
+app.use('/safety', ticketRouter);
 app.use('/safety/sos', sosRouter);
 app.use('/sos', sosRouter);
+app.use('/safety', safetyRouter);
 
-app.get('/safety/corridor/:tripId', async (req, res) => {
-  try {
-    const tripId = parseInt(req.params.tripId, 10);
-    const { loadRouteBoundary } = await import('./websocket/handler');
-    const coords = await loadRouteBoundary(tripId);
-    res.json({ tripId, coordinates: coords.map(([lng, lat]) => ({ lat, lng })) });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
+app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+  console.error('[SafetyService] Unhandled request error:', err.message);
+  res.status(500).json({ error: 'INTERNAL_ERROR', message: 'The safety service could not complete the request' });
 });
 
 export const server = http.createServer(app);
 
-// RFC 6455 WebSocket Server
-export const wss = new WebSocketServer({ noServer: true });
+/** RFC 6455 WebSocket server sharing the HTTP port; authenticated during the upgrade. */
+export const wss = new WebSocketServer({ noServer: true, maxPayload: config.maxPayloadBytes });
 
-// Sockets and Room Tracking
-interface AuthenticatedSocket extends WebSocket {
-  isAlive: boolean;
-  user: AuthUser;
-  rooms: Set<string>;
-  messageCount: number;
-  lastMessageReset: number;
-}
-
-export const rooms = new Map<string, Set<AuthenticatedSocket>>();
-
-export function broadcastToRoom(room: string, payload: any, excludeSocket?: WebSocket) {
-  const sockets = rooms.get(room);
-  if (!sockets) return;
-  const msg = JSON.stringify(payload);
-  for (const client of sockets) {
-    if (client !== excludeSocket && client.readyState === WebSocket.OPEN) {
-      client.send(msg);
+function authenticateUpgrade(request: http.IncomingMessage): AuthUser | null {
+  const parsed = new URL(request.url || '/', 'http://localhost');
+  // 1. Single-use ticket (?ticket=...) from POST /safety/ticket
+  const ticket = parsed.searchParams.get('ticket');
+  if (ticket) {
+    const t = redeemTicket(ticket);
+    if (t) return t.user;
+  }
+  // 2. JWT in Sec-WebSocket-Protocol as "bearer.<jwt>" (browser-friendly, keeps JWT out of URLs)
+  const protocols = request.headers['sec-websocket-protocol'];
+  if (protocols) {
+    for (const part of protocols.split(',').map((p) => p.trim())) {
+      if (part.startsWith('bearer.')) {
+        const user = verifyJwtToken(part.substring(7));
+        if (user) return user;
+      }
     }
   }
+  return null;
 }
 
-// Handshake verification during HTTP Upgrade
 server.on('upgrade', (request, socket, head) => {
-  const parsedUrl = url.parse(request.url || '', true);
-  const pathname = parsedUrl.pathname;
-
-  if (pathname !== '/ws') {
+  const pathname = new URL(request.url || '/', 'http://localhost').pathname;
+  if (pathname !== '/ws' && pathname !== '/safety/ws') {
     socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
     socket.destroy();
     return;
   }
 
-  let user: AuthUser | null = null;
-
-  // 1. Check ticket in query parameter
-  const ticketParam = parsedUrl.query.ticket as string | undefined;
-  if (ticketParam) {
-    const ticketData = redeemTicket(ticketParam);
-    if (ticketData) {
-      user = {
-        id: ticketData.userId,
-        email: ticketData.email,
-        role: ticketData.role,
-        companyId: ticketData.companyId,
-      };
-    }
-  }
-
-  // 2. Fallback: Check Sec-WebSocket-Protocol header (access_token, bearer.<jwt>)
-  if (!user) {
-    const protocols = request.headers['sec-websocket-protocol'];
-    if (protocols) {
-      const parts = protocols.split(',').map((p) => p.trim());
-      for (const part of parts) {
-        if (part.startsWith('bearer.')) {
-          const token = part.substring(7);
-          user = verifyJwtToken(token);
-          if (user) break;
-        }
-      }
-    }
-  }
-
+  const user = authenticateUpgrade(request);
   if (!user) {
     socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
     socket.destroy();
@@ -115,62 +78,48 @@ server.on('upgrade', (request, socket, head) => {
   }
 
   wss.handleUpgrade(request, socket, head, (ws) => {
-    const authWs = ws as AuthenticatedSocket;
-    authWs.isAlive = true;
-    authWs.user = user!;
-    authWs.rooms = new Set();
-    authWs.messageCount = 0;
-    authWs.lastMessageReset = Date.now();
-
-    wss.emit('connection', authWs, request);
+    const s = ws as ConnectedSocket;
+    s.isAlive = true;
+    s.user = user;
+    s.rooms = new Set();
+    s.messageCount = 0;
+    s.lastMessageReset = Date.now();
+    wss.emit('connection', s, request);
   });
 });
 
-// WebSocket Connection Lifecycle
-wss.on('connection', (ws: AuthenticatedSocket) => {
-  // Setup heartbeat ping-pong
-  ws.isAlive = true;
+wss.on('connection', (ws: ConnectedSocket) => {
   ws.on('pong', () => {
     ws.isAlive = true;
   });
 
-  ws.on('message', (data: Buffer | string) => {
-    // 1. Enforce payload size limit
-    if (Buffer.byteLength(data.toString()) > config.maxPayloadBytes) {
-      ws.send(JSON.stringify({ v: 1, type: 'error', code: 'PAYLOAD_TOO_LARGE', message: 'Payload exceeded 2KB limit' }));
-      return;
-    }
-
-    // 2. Enforce rate limiting
+  ws.on('message', (data: Buffer) => {
+    // Rate limit: burst of 2x the per-second allowance in any 1 s window
     const now = Date.now();
     if (now - ws.lastMessageReset >= 1000) {
       ws.messageCount = 0;
       ws.lastMessageReset = now;
     }
-    ws.messageCount++;
-    if (ws.messageCount > config.rateLimitPerSec * 2) {
-      ws.send(JSON.stringify({ v: 1, type: 'error', code: 'RATE_LIMIT_EXCEEDED', message: 'Maximum 2 location reports per second allowed' }));
+    if (++ws.messageCount > config.rateLimitPerSec * 2) {
+      ws.send(JSON.stringify({ v: 1, type: 'error', code: 'RATE_LIMIT_EXCEEDED', message: 'Too many messages per second' }));
       return;
     }
-
-    handleWebSocketMessage(ws as any, data);
+    handleWebSocketMessage(ws, data);
   });
 
-  ws.on('close', () => {
-    roomManager.removeSocketFromAllRooms(ws as any);
-  });
+  ws.on('close', () => roomManager.removeSocketFromAllRooms(ws));
+  ws.on('error', (err) => console.error(`[WebSocket] user ${ws.user.id}:`, err.message));
 });
 
-
-// Periodic Heartbeat check
-const heartbeatInterval = setInterval(() => {
+// Heartbeat: terminate sockets that missed a pong since the previous sweep
+setInterval(() => {
   for (const client of wss.clients) {
-    const authWs = client as AuthenticatedSocket;
-    if (authWs.isAlive === false) {
-      authWs.terminate();
+    const s = client as ConnectedSocket;
+    if (!s.isAlive) {
+      s.terminate();
       continue;
     }
-    authWs.isAlive = false;
-    authWs.ping();
+    s.isAlive = false;
+    s.ping();
   }
 }, config.heartbeatIntervalMs).unref();
