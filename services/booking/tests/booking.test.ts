@@ -493,9 +493,9 @@ describe('Module 2 - Booking Service Tests (Interim Step 1.5)', () => {
     });
 
     test('GET /trips/:id/manifest denies unassigned drivers with 403', async () => {
-      jest.spyOn(pool, 'query').mockResolvedValueOnce({
+      (jest.spyOn(pool, 'query') as jest.SpyInstance).mockResolvedValueOnce({
         rows: [{ id: 1, status: 'boarding', driver_id: 2, driver_user_id: 99, company_id: 1 }],
-      } as any);
+      });
 
       const res = await request(app)
         .get('/trips/1/manifest')
@@ -506,10 +506,10 @@ describe('Module 2 - Booking Service Tests (Interim Step 1.5)', () => {
     });
 
     test('GET /trips/:id/manifest omits plaintext OTP/passCode fields for assigned driver', async () => {
-      jest.spyOn(pool, 'query')
+      (jest.spyOn(pool, 'query') as jest.SpyInstance)
         .mockResolvedValueOnce({
           rows: [{ id: 1, status: 'boarding', driver_id: 2, driver_user_id: 55, company_id: 1 }],
-        } as any)
+        })
         .mockResolvedValueOnce({
           rows: [{
             booking_id: 10,
@@ -524,7 +524,7 @@ describe('Module 2 - Booking Service Tests (Interim Step 1.5)', () => {
             boarded_at: null,
             assigned_seats: [{ seatId: 3, seatLabel: '1C', row: 1, col: 3 }],
           }],
-        } as any);
+        });
 
       const res = await request(app)
         .get('/trips/1/manifest')
@@ -537,7 +537,7 @@ describe('Module 2 - Booking Service Tests (Interim Step 1.5)', () => {
     });
 
     test('GET /bookings/:id/pass issues a valid HMAC-TOTP accepted by POST /trips/:id/board', async () => {
-      jest.spyOn(pool, 'query')
+      (jest.spyOn(pool, 'query') as jest.SpyInstance)
         .mockResolvedValueOnce({
           rows: [{
             id: 10,
@@ -549,19 +549,19 @@ describe('Module 2 - Booking Service Tests (Interim Step 1.5)', () => {
             passenger_name: 'Nimali Silva',
             seat_labels: ['1C'],
           }],
-        } as any)
+        })
         .mockResolvedValueOnce({
           rows: [{ id: 1, status: 'boarding', driver_id: 2, driver_user_id: 55, company_id: 1 }],
-        } as any)
+        })
         .mockResolvedValueOnce({
           rows: [{ id: 10, user_id: 7, status: 'confirmed' }],
-        } as any)
+        })
         .mockResolvedValueOnce({
           rows: [{ id: 10, trip_id: 1, user_id: 7, status: 'boarded', boarded_at: new Date().toISOString() }],
-        } as any)
+        })
         .mockResolvedValueOnce({
           rows: [{ full_name: 'Nimali Silva', email: 'nimali@syscolabs.com', company_name: 'Sysco LABS' }],
-        } as any);
+        });
 
       const passRes = await request(app)
         .get('/bookings/10/pass')
