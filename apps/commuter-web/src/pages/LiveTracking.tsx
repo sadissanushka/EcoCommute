@@ -481,7 +481,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
           {/* Active Trip Selector Dropdown if multiple trips available */}
           {(myBookings.length > 1 || availableTrips.length > 1) && (
             <select
-              value={activeTripId}
+              value={activeTripId ?? ''}
               onChange={(e) => handleSelectTrip(Number(e.target.value))}
               className="text-xs font-semibold bg-surface-container-high text-on-surface border border-outline-variant/40 rounded-xl px-2 py-1 outline-none cursor-pointer max-w-[130px] truncate"
             >
@@ -642,7 +642,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
             <div>
               <span className="text-[10px] text-outline uppercase font-semibold">Route Stops</span>
               <div className="text-sm font-bold text-primary">
-                {tripDetails?.stops?.length || DEFAULT_CORRIDOR_COORDS.length} Waypoints
+                {tripDetails?.stops?.length || smoothCorridor.length} Waypoints
               </div>
             </div>
           </div>
