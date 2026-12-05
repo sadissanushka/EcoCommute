@@ -91,7 +91,9 @@ jobs:
               await client.query(\`
                 INSERT INTO core.companies (id, name, email_domains)
                 VALUES (1, 'Sysco LABS Sri Lanka', ARRAY['syscolabs.com'])
-                ON CONFLICT (id) DO NOTHING;
+                ON CONFLICT (id) DO UPDATE
+                  SET name = EXCLUDED.name,
+                      email_domains = EXCLUDED.email_domains;
 
                 INSERT INTO core.users (id, company_id, email, full_name, role, corporate_verified)
                 VALUES
