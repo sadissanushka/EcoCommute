@@ -789,7 +789,7 @@ async getTripDetails(tripId: number): Promise<ShuttleTrip> {
   async updateTripStatus(
     tripId: number,
     status: 'boarding' | 'in_progress' | 'completed'
-  ): Promise<{ trip: { id: number; status: string; updated_at: string } }> {
+  ): Promise<{ trip: { id: number; status: ShuttleTrip['status']; updated_at: string } }> {
     return await request<any>(`/trips/${Number(tripId)}/status`, {
       method: 'PATCH',
       body: JSON.stringify({ status }),
