@@ -27,6 +27,7 @@ export const SeatSelection: React.FC<SeatSelectionProps> = ({
   // M2-07: Seat Hold state
   const [activeHold, setActiveHold] = useState<SeatHold | null>(null);
   const [holdSecondsLeft, setHoldSecondsLeft] = useState<number>(0);
+  const [showReleaseConfirm, setShowReleaseConfirm] = useState<boolean>(false);
   const timerRef = useRef<any>(null);
 
   // M2-05: Waitlist state
@@ -205,6 +206,7 @@ export const SeatSelection: React.FC<SeatSelectionProps> = ({
 
     try {
       await bookingApi.releaseHold(tripId, activeHold.id);
+      setShowReleaseConfirm(false);
       setActiveHold(null);
       setSelectedSeats([]);
       await loadTripDetails();
@@ -374,7 +376,7 @@ export const SeatSelection: React.FC<SeatSelectionProps> = ({
 
       {/* Active Hold Countdown Banner (M2-07) */}
       {activeHold && (
-        <div className="mx-4 mb-3 p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 flex items-center justify-between shadow-sm animate-pulse">
+        <div className="mx-4 mb-3 p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <span className="material-symbols-outlined text-amber-600 text-[22px]">timer</span>
             <div>
@@ -534,7 +536,7 @@ export const SeatSelection: React.FC<SeatSelectionProps> = ({
           <div className="px-4 flex-1">
             <div className="bg-white rounded-[32px] shadow-lg p-5 relative overflow-hidden border border-outline-variant/30">
               {/* Front of Shuttle */}
-              <div className="h-12 bg-gradient-to-b from-surface-container-low to-transparent flex flex-col items-center pt-1.5 opacity-70 mb-4 rounded-t-2xl">
+              <div className="h-12 bg-slate-50 border-b border-slate-100 flex flex-col items-center pt-1.5 mb-4 rounded-t-2xl">
                 <div className="w-20 h-1 rounded-full bg-outline-variant" />
                 <span className="text-[10px] text-outline mt-1 uppercase tracking-widest font-semibold">
                   Driver & Front
@@ -583,7 +585,7 @@ export const SeatSelection: React.FC<SeatSelectionProps> = ({
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    onClick={handleReleaseHold}
+                    onClick={() => setShowReleaseConfirm(true)}
                     disabled={submitting}
                     className="flex-1 h-11 rounded-xl bg-surface-container-high text-on-surface text-xs font-bold hover:bg-surface-container-highest cursor-pointer transition-all"
                   >
@@ -644,6 +646,33 @@ export const SeatSelection: React.FC<SeatSelectionProps> = ({
             )}
           </div>
         </>
+      )}
+      {showReleaseConfirm && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl p-5 max-w-sm w-full border border-slate-200 flex flex-col gap-3">
+            <h3 className="text-base font-bold text-slate-900">Release Seat Hold</h3>
+            <p className="text-xs text-slate-600">
+              Releasing this hold makes your held seat(s) immediately available to other commuters.
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowReleaseConfirm(false)}
+                className="px-3 py-1.5 rounded-xl bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+              >
+                Keep Hold
+              </button>
+              <button
+                type="button"
+                onClick={handleReleaseHold}
+                disabled={submitting}
+                className="px-3 py-1.5 rounded-xl bg-red-600 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {submitting ? 'Releasing...' : 'Confirm Release'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </main>
   );

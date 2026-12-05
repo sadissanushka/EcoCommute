@@ -12,19 +12,11 @@ async function main() {
 
   const graph = new RoadGraph();
 
-  // Test PostGIS database connection
   const isDbReady = await testDbConnection();
-  if (isDbReady) {
-    try {
-      await graph.loadFromPostgres();
-    } catch (err) {
-      console.warn('[Graph] PostGIS load error. Switching to in-memory seed network:', err);
-      await graph.loadFromPostgres(); // Triggers fallback
-    }
-  } else {
+  if (!isDbReady) {
     console.warn('[DB] PostgreSQL is not reachable at startup. Loading in-memory Colombo road network for standalone operation.');
-    await graph.loadFromPostgres(); // Graceful fallback
   }
+  await graph.loadFromPostgres();
 
   const app = createServer(graph);
 

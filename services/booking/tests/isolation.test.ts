@@ -1,6 +1,7 @@
 import request from 'supertest';
 import express from 'express';
 import { bookingRouter } from '../src/routes/booking.routes';
+import { JWT_SECRET } from '../src/middleware/auth';
 import { pool } from '../src/db/pool';
 import jwt from 'jsonwebtoken';
 
@@ -8,7 +9,7 @@ const app = express();
 app.use(express.json());
 app.use('/', bookingRouter);
 
-const JWT_SECRET = process.env.JWT_SECRET || 'super-secret-jwt-key-for-dev-change-in-prod-2026!';
+// Uses exported JWT_SECRET from middleware/auth
 
 function makeToken(userId: number, email: string, role: 'employee' | 'driver' | 'admin' | 'policymaker' = 'employee') {
   return jwt.sign(
@@ -389,8 +390,15 @@ describe('Module 2 — Multi-User Employee Isolation & Concurrency Verification'
             return { rows: [{ id: 50, user_id: 101, trip_id: 1, status: 'confirmed' }] };
           }
           // 2. Lock trip row
-          if (sql.includes('SELECT id, vehicle_id, status FROM booking.shuttle_trips WHERE id = $1')) {
-            return { rows: [{ id: 1, vehicle_id: 1, status: 'scheduled' }] };
+          if (sql.includes('FROM booking.shuttle_trips WHERE id = $1')) {
+            return {
+              rows: [{
+                id: 1,
+                vehicle_id: 1,
+                status: 'scheduled',
+                booking_cutoff_at: new Date(Date.now() + 3600_000).toISOString(),
+              }],
+            };
           }
           // 3. Release seat assignments
           if (sql.includes('UPDATE booking.seat_assignments SET status = \'released\'')) {

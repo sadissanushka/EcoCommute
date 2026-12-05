@@ -40,11 +40,11 @@ export const DEFRA_2024_FACTORS = {
 export type FuelTypeCode = keyof typeof DEFRA_2024_FACTORS;
 
 export const TripEmissionInputSchema = z.object({
-  distanceKm: z.number().min(0, 'Distance must be non-negative'),
-  kmPerLitre: z.number().positive('Fuel efficiency (km/l) must be greater than zero'),
+  distanceKm: z.number().finite().min(0, 'Distance must be non-negative'),
+  kmPerLitre: z.number().finite().positive('Fuel efficiency (km/l or km/kWh) must be greater than zero'),
   fuelTypeCode: z.enum(['PETROL_92', 'AUTO_DIESEL', 'HYBRID', 'ELECTRIC']),
-  priceMinorPerLitre: z.number().int().nonnegative('Fuel price in cents must be a non-negative integer'),
-  customEmissionFactor: z.number().positive().optional(),
+  priceMinorPerLitre: z.number().finite().int().nonnegative('Fuel price in cents must be a non-negative integer'),
+  customEmissionFactor: z.number().finite().positive().optional(),
 });
 
 export type TripEmissionInput = z.infer<typeof TripEmissionInputSchema>;
@@ -113,8 +113,9 @@ export function calculateTripEmissions(input: TripEmissionInput): TripEmissionRe
   if (fuelTypeCode === 'ELECTRIC') {
     const factor = customEmissionFactor ?? DEFRA_2024_FACTORS.ELECTRIC.kg_co2e_per_km;
     const co2EmittedKg = calculateEmissionsFromDistance(distanceKm, factor);
-    // Electric cars: litres is 0, cost is calculated equivalent or zero for pure fuel
-    const fuelCostMinor = Math.round(distanceKm * (priceMinorPerLitre / 100)); // normalized energy cost
+    // Electric vehicles consume energy units (km per kWh passed as kmPerLitre) at priceMinorPerLitre (minor units per kWh)
+    const energyUnitsConsumed = calculateFuelConsumption(distanceKm, kmPerLitre);
+    const fuelCostMinor = calculateFuelCostMinor(energyUnitsConsumed, priceMinorPerLitre);
     return {
       distanceKm,
       kmPerLitre,

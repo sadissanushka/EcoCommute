@@ -85,6 +85,8 @@ describe('Step 1.3: Emission & Fuel-Cost Engine (DEFRA 2024 Verification)', () =
       expect(result.emissionFactorUnit).toBe('kg_co2e_per_km');
       // 50 km * 0.0845 = 4.2250 kg CO₂e
       expect(result.co2EmittedKg).toBe(4.225);
+      // Energy cost: round((50 / 6.5) * 8000) = 61538 minor units
+      expect(result.fuelCostMinor).toBe(61538);
     });
 
     it('throws validation error for invalid inputs', () => {

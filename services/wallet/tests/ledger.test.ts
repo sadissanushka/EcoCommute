@@ -223,4 +223,34 @@ describe('Step 1.4: Double-Entry Ledger Service & Balancing Checks', () => {
       expect(balance.entryCount).toBe(4);
     });
   });
+
+  describe('Atomic single-client settlement & overdraft protection', () => {
+    it('settleTripSplit uses a single client transaction and rejects insufficient passenger funds', async () => {
+      mockClient.query.mockImplementation(async (sql: string) => {
+        if (sql === 'BEGIN' || sql === 'ROLLBACK') return { rows: [] };
+        if (sql.includes('FROM wallet.accounts') && sql.includes('owner_type = $1')) {
+          return { rows: [{ id: 10, ownerType: 'user', ownerId: 1, currency: 'LKR', createdAt: new Date() }] };
+        }
+        if (sql.includes('idempotency_key = ANY')) {
+          return { rows: [] };
+        }
+        if (sql.includes('GROUP BY account_id')) {
+          return { rows: [{ accountId: 10, balanceMinor: '1000' }] };
+        }
+        return { rows: [] };
+      });
+
+      await expect(
+        ledgerService.settleTripSplit({
+          tripId: 77,
+          driverUserId: 1,
+          passengerSplits: [{ userId: 2, shareMinor: 5000 }],
+        })
+      ).rejects.toThrow('insufficient balance');
+
+      expect(mockPool.connect).toHaveBeenCalledTimes(1);
+      expect(mockClient.query).toHaveBeenCalledWith('ROLLBACK');
+      expect(mockClient.release).toHaveBeenCalledTimes(1);
+    });
+  });
 });

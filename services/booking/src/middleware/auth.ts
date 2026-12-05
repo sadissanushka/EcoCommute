@@ -23,7 +23,17 @@ declare global {
   }
 }
 
-const JWT_SECRET = process.env.JWT_SECRET || 'super-secret-jwt-key-for-dev-change-in-prod-2026!';
+function resolveJwtSecret(): string {
+  if (process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length > 0) {
+    return process.env.JWT_SECRET;
+  }
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('FATAL: JWT_SECRET environment variable must be configured in production');
+  }
+  return 'dev-only-jwt-secret-not-for-production';
+}
+
+export const JWT_SECRET = resolveJwtSecret();
 
 export function extractBearerToken(req: Request): string | null {
   const authHeader = req.headers.authorization;
@@ -57,7 +67,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
       error: {
         code: 'INVALID_TOKEN',
         message: err.name === 'TokenExpiredError' ? 'Token expired' : 'Invalid token',
-        details: { reason: err.message },
+        details: process.env.NODE_ENV === 'production' ? {} : { reason: err.message },
       },
     });
   }

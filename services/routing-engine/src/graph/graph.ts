@@ -119,6 +119,7 @@ export class RoadGraph {
 
       this.nodes.clear();
       this.adjacency.clear();
+      this.reverseAdjacency.clear();
       for (const row of nodesRes.rows) {
         this.addNode({
           id: String(row.id),
@@ -146,6 +147,7 @@ export class RoadGraph {
       console.warn('[Graph] PostGIS load unavailable or empty. Loading Colombo arterial seed network into memory...', err);
       this.nodes.clear();
       this.adjacency.clear();
+      this.reverseAdjacency.clear();
       seedColomboNetworkIntoGraph(this);
       console.log(`[Graph] In-memory graph ready: ${this.nodeCount} nodes, ${this.edgeCount} directed edges.`);
     }

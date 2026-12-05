@@ -2,6 +2,7 @@ import request from 'supertest';
 import express from 'express';
 import crypto from 'crypto';
 import { bookingRouter } from '../src/routes/booking.routes';
+import { JWT_SECRET } from '../src/middleware/auth';
 import { pool } from '../src/db/pool';
 import jwt from 'jsonwebtoken';
 
@@ -9,7 +10,7 @@ const app = express();
 app.use(express.json());
 app.use('/', bookingRouter);
 
-const JWT_SECRET = process.env.JWT_SECRET || 'super-secret-jwt-key-for-dev-change-in-prod-2026!';
+// Uses exported JWT_SECRET from middleware/auth
 
 function makeToken(userId: number, role: 'employee' | 'driver' | 'admin' | 'policymaker' = 'employee') {
   return jwt.sign(
@@ -474,6 +475,109 @@ describe('Module 2 - Booking Service Tests (Interim Step 1.5)', () => {
       expect(querySpy.mock.calls[0][0]).toContain('booking.hidden_bookings');
       expect(querySpy.mock.calls[0][0]).toContain('hb.user_id = $1');
       expect(querySpy.mock.calls[0][1]).toEqual([10]);
+    });
+  });
+
+  describe('Manifest RBAC, HMAC-TOTP Pass & Boarding Check-in', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    test('GET /trips/:id/manifest denies non-driver employees with 403', async () => {
+      const res = await request(app)
+        .get('/trips/1/manifest')
+        .set('Authorization', 'Bearer ' + makeToken(10, 'employee'));
+
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('FORBIDDEN');
+    });
+
+    test('GET /trips/:id/manifest denies unassigned drivers with 403', async () => {
+      (jest.spyOn(pool, 'query') as jest.SpyInstance).mockResolvedValueOnce({
+        rows: [{ id: 1, status: 'boarding', driver_id: 2, driver_user_id: 99, company_id: 1 }],
+      });
+
+      const res = await request(app)
+        .get('/trips/1/manifest')
+        .set('Authorization', 'Bearer ' + makeToken(55, 'driver'));
+
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('FORBIDDEN');
+    });
+
+    test('GET /trips/:id/manifest omits plaintext OTP/passCode fields for assigned driver', async () => {
+      (jest.spyOn(pool, 'query') as jest.SpyInstance)
+        .mockResolvedValueOnce({
+          rows: [{ id: 1, status: 'boarding', driver_id: 2, driver_user_id: 55, company_id: 1 }],
+        })
+        .mockResolvedValueOnce({
+          rows: [{
+            booking_id: 10,
+            user_id: 7,
+            passenger_name: 'Nimali Silva',
+            passenger_email: 'nimali@syscolabs.com',
+            passenger_phone: '+94770000001',
+            company_name: 'Sysco LABS',
+            party_size: 1,
+            booking_status: 'confirmed',
+            booked_at: new Date().toISOString(),
+            boarded_at: null,
+            assigned_seats: [{ seatId: 3, seatLabel: '1C', row: 1, col: 3 }],
+          }],
+        });
+
+      const res = await request(app)
+        .get('/trips/1/manifest')
+        .set('Authorization', 'Bearer ' + makeToken(55, 'driver'));
+
+      expect(res.status).toBe(200);
+      expect(res.body.manifest).toHaveLength(1);
+      expect(res.body.manifest[0]).not.toHaveProperty('otp');
+      expect(res.body.manifest[0]).not.toHaveProperty('passCode');
+    });
+
+    test('GET /bookings/:id/pass issues a valid HMAC-TOTP accepted by POST /trips/:id/board', async () => {
+      (jest.spyOn(pool, 'query') as jest.SpyInstance)
+        .mockResolvedValueOnce({
+          rows: [{
+            id: 10,
+            user_id: 7,
+            trip_id: 1,
+            status: 'confirmed',
+            depart_at: new Date().toISOString(),
+            route_name: 'Kaduwela Express',
+            passenger_name: 'Nimali Silva',
+            seat_labels: ['1C'],
+          }],
+        })
+        .mockResolvedValueOnce({
+          rows: [{ id: 1, status: 'boarding', driver_id: 2, driver_user_id: 55, company_id: 1 }],
+        })
+        .mockResolvedValueOnce({
+          rows: [{ id: 10, user_id: 7, status: 'confirmed' }],
+        })
+        .mockResolvedValueOnce({
+          rows: [{ id: 10, trip_id: 1, user_id: 7, status: 'boarded', boarded_at: new Date().toISOString() }],
+        })
+        .mockResolvedValueOnce({
+          rows: [{ full_name: 'Nimali Silva', email: 'nimali@syscolabs.com', company_name: 'Sysco LABS' }],
+        });
+
+      const passRes = await request(app)
+        .get('/bookings/10/pass')
+        .set('Authorization', 'Bearer ' + makeToken(7, 'employee'));
+
+      expect(passRes.status).toBe(200);
+      expect(passRes.body.passCode).toMatch(/^\d{6}$/);
+
+      const boardRes = await request(app)
+        .post('/trips/1/board')
+        .set('Authorization', 'Bearer ' + makeToken(55, 'driver'))
+        .send({ passCode: passRes.body.passCode });
+
+      expect(boardRes.status).toBe(200);
+      expect(boardRes.body.status).toBe('Boarded');
+      expect(boardRes.body.bookingId).toBe(10);
     });
   });
 });

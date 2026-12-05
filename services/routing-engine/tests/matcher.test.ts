@@ -113,6 +113,16 @@ describe('Route-Overlap Matching Engine (Step 3.3)', () => {
       seatsAvailable: 2,
     });
 
+    // Offer B starts further east in Malabe (lower overlap ratio)
+    m.addOffer({
+      id: 'offer-loose',
+      userId: 'driver-b',
+      origin: { lat: 6.9040, lng: 79.9540 }, // Malabe
+      destination: { lat: 6.9344, lng: 79.8428 }, // Fort
+      womenOnly: false,
+      seatsAvailable: 3,
+    });
+
     const ranked = m.findMatchesForRequest('req-target');
     expect(ranked.length).toBeGreaterThanOrEqual(2);
     expect(ranked[0].overlapPct).toBeGreaterThanOrEqual(ranked[1].overlapPct);

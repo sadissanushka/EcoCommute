@@ -8,7 +8,7 @@ export const Wallet: React.FC = () => {
     balanceMinor: 0,
     currency: 'LKR',
     co2SavedKg: 0,
-    corporateCardLast4: '8882',
+    corporateCardLast4: '',
   });
 
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -140,11 +140,11 @@ export const Wallet: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 relative z-10 mt-1 pt-2 border-t border-primary-container/40">
-            <div className="w-6 h-6 rounded-full bg-secondary text-white text-[9px] font-bold flex items-center justify-center">
-              VISA
-            </div>
+            <span className="material-symbols-outlined text-[16px] text-primary-fixed">verified</span>
             <span className="text-xs text-primary-fixed/90 font-medium">
-              Linked to Corporate Pass Card ending in ••{balance.corporateCardLast4}
+              {balance.corporateCardLast4
+                ? `Linked to Corporate Pass ••${balance.corporateCardLast4}`
+                : 'Corporate Transit Ledger Account'}
             </span>
           </div>
         </div>
@@ -163,13 +163,19 @@ export const Wallet: React.FC = () => {
         </button>
 
         <button
-          onClick={() => alert('Eco Rewards Tier: Silver\nEarn 25 points per EV shuttle commute.')}
-          className="flex flex-col items-center justify-center gap-2 bg-primary-fixed p-4 rounded-2xl transition-transform active:scale-95 shadow-sm group cursor-pointer"
+          type="button"
+          onClick={() => {
+            setWalletNotice(
+              `Total verified CO2 avoided: ${balance.co2SavedKg.toFixed(2)} kg against single-occupancy baseline.`
+            );
+            setTimeout(() => setWalletNotice(null), 4000);
+          }}
+          className="flex flex-col items-center justify-center gap-2 bg-primary-fixed p-4 rounded-2xl cursor-pointer"
         >
-          <div className="w-11 h-11 rounded-full bg-primary text-primary-fixed flex items-center justify-center group-hover:scale-110 transition-transform">
-            <span className="material-symbols-outlined text-[24px]">redeem</span>
+          <div className="w-11 h-11 rounded-full bg-primary text-primary-fixed flex items-center justify-center">
+            <span className="material-symbols-outlined text-[24px]">eco</span>
           </div>
-          <span className="text-xs font-bold text-on-primary-fixed">Redeem Rewards</span>
+          <span className="text-xs font-bold text-on-primary-fixed">CO2 Impact ({balance.co2SavedKg.toFixed(1)} kg)</span>
         </button>
       </section>
 
@@ -358,10 +364,10 @@ export const Wallet: React.FC = () => {
             </div>
 
             <div className="bg-surface-container-low p-3 rounded-2xl flex items-center gap-3">
-              <span className="material-symbols-outlined text-primary">credit_card</span>
+              <span className="material-symbols-outlined text-primary">account_balance_wallet</span>
               <div className="flex-1">
-                <div className="text-xs font-bold text-on-surface">Corporate Visa ••8882</div>
-                <div className="text-[10px] text-outline">Employer Billing Account</div>
+                <div className="text-xs font-bold text-on-surface">Corporate Transit Allowance</div>
+                <div className="text-[10px] text-outline">Double-Entry Employer Ledger</div>
               </div>
               <span className="material-symbols-outlined text-primary text-[18px]">check_circle</span>
             </div>

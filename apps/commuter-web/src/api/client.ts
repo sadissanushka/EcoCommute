@@ -1,6 +1,59 @@
 import { User, AuthTokens, ShuttleTrip, BookingConfirmation, MyBooking, WalletBalance, Transaction, LiveVehicleTelemetry, WaitlistEntry, SeatHold, ManifestPassenger } from '../types';
 
-const API_BASE = 'http://localhost:18080';
+const API_BASE =
+  ((import.meta as any)?.env?.VITE_API_BASE as string | undefined)?.replace(/\/+$/, '') ||
+  'http://localhost:18080';
+
+let inFlightRefresh: Promise<string | null> | null = null;
+
+function getRefreshToken(): string | null {
+  return (sessionStorage.getItem('refresh_token') || localStorage.getItem('refresh_token'))?.trim() || null;
+}
+
+function notifyAuthExpired(): void {
+  clearSession();
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('ecocommute:auth-expired'));
+  }
+}
+
+async function tryRefreshAccessToken(): Promise<string | null> {
+  if (inFlightRefresh) {
+    return inFlightRefresh;
+  }
+
+  const refreshToken = getRefreshToken();
+  if (!refreshToken) {
+    return null;
+  }
+
+  inFlightRefresh = (async () => {
+    try {
+      const res = await fetch(`${API_BASE}/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken }),
+      });
+      if (!res.ok) {
+        return null;
+      }
+      const data = await res.json().catch(() => ({}));
+      const accessToken = data?.tokens?.accessToken || data?.tokens?.access_token;
+      const newRefresh = data?.tokens?.refreshToken || data?.tokens?.refresh_token;
+      if (!accessToken || !newRefresh) {
+        return null;
+      }
+      setTokens({ accessToken, refreshToken: newRefresh });
+      return accessToken;
+    } catch {
+      return null;
+    } finally {
+      inFlightRefresh = null;
+    }
+  })();
+
+  return inFlightRefresh;
+}
 
 export function getAccessToken(): string | null {
   // Check sessionStorage first so different tabs in the same browser maintain completely isolated employee sessions
@@ -49,9 +102,11 @@ export function getCachedUser(): User | null {
   }
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+async function request<T>(path: string, options: RequestInit = {}, _isRetry = false): Promise<T> {
   const headers = new Headers(options.headers || {});
-  headers.set('Content-Type', 'application/json');
+  if (!headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
 
   const token = getAccessToken();
   if (token && !headers.has('Authorization')) {
@@ -71,8 +126,21 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     throw new Error('Unable to connect to the server. Please verify the API Gateway is running.');
   }
 
-  if (res.status === 401) {
-    clearSession();
+  const isAuthBypassRoute =
+    path.startsWith('/auth/login') ||
+    path.startsWith('/auth/register') ||
+    path.startsWith('/auth/refresh');
+
+  if (res.status === 401 && !_isRetry && !isAuthBypassRoute) {
+    const refreshedToken = await tryRefreshAccessToken();
+    if (refreshedToken) {
+      const retryHeaders = new Headers(options.headers || {});
+      retryHeaders.set('Authorization', `Bearer ${refreshedToken}`);
+      return request<T>(path, { ...options, headers: retryHeaders }, true);
+    }
+    notifyAuthExpired();
+  } else if (res.status === 401 && !isAuthBypassRoute) {
+    notifyAuthExpired();
   }
 
   const data = await res.json().catch(() => ({}));
@@ -237,7 +305,7 @@ export const authApi = {
       localStorage.setItem('user_profile', JSON.stringify(user));
       return user;
     } catch {
-      return cached;
+      return getAccessToken() ? cached : null;
     }
   },
 
@@ -289,33 +357,18 @@ export const authApi = {
 
 // 2. Safety & Corporate OTP API
 export const safetyApi = {
-  async requestOtp(email: string): Promise<{ success: boolean; message: string; debugOtp?: string }> {
-    try {
-      return await request<any>('/otp/request', {
-        method: 'POST',
-        body: JSON.stringify({ email }),
-      });
-    } catch {
-      return {
-        success: true,
-        message: '6-digit corporate verification OTP sent',
-        debugOtp: '244015',
-      };
-    }
+  async requestOtp(email: string): Promise<{ success: boolean; message: string }> {
+    return await request<any>('/otp/request', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
   },
 
   async confirmOtp(email: string, otp: string): Promise<{ success: boolean; message: string }> {
-    try {
-      return await request<any>('/otp/confirm', {
-        method: 'POST',
-        body: JSON.stringify({ email, otp }),
-      });
-    } catch {
-      if (otp.length === 6) {
-        return { success: true, message: 'Corporate email verified successfully' };
-      }
-      throw new Error('Verification failed. Please enter the valid 6-digit OTP code.');
-    }
+    return await request<any>('/otp/confirm', {
+      method: 'POST',
+      body: JSON.stringify({ email, otp }),
+    });
   },
 
   async triggerSos(params: {
@@ -356,6 +409,7 @@ export const bookingApi = {
     destination?: string;
     date?: string;
     seatsNeeded?: number;
+    driverId?: number | 'me';
   }): Promise<ShuttleTrip[]> {
     const queryParams = new URLSearchParams();
 
@@ -373,6 +427,10 @@ export const bookingApi = {
 
     if (params?.seatsNeeded !== undefined) {
       queryParams.set('seatsNeeded', String(params.seatsNeeded));
+    }
+
+    if (params?.driverId !== undefined) {
+      queryParams.set('driverId', String(params.driverId));
     }
 
     const query = queryParams.toString();
@@ -710,6 +768,31 @@ async getTripDetails(tripId: number): Promise<ShuttleTrip> {
     return await request<any>(`/trips/${Number(tripId)}/board`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  },
+
+  async getBookingPass(bookingId: number): Promise<{
+    bookingId: number;
+    tripId: number;
+    passCode: string;
+    expiresInSeconds: number;
+    qrPayload: string;
+    seatLabels: string[];
+    routeName: string;
+    departAt: string;
+    passengerName: string;
+    status: string;
+  }> {
+    return await request<any>(`/bookings/${Number(bookingId)}/pass`);
+  },
+
+  async updateTripStatus(
+    tripId: number,
+    status: 'boarding' | 'in_progress' | 'completed'
+  ): Promise<{ trip: { id: number; status: ShuttleTrip['status']; updated_at: string } }> {
+    return await request<any>(`/trips/${Number(tripId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
     });
   },
 };

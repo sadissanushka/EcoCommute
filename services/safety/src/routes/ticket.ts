@@ -30,11 +30,15 @@ export function redeemTicket(ticket: string): WsTicket | null {
 export function verifyJwtToken(token: string): AuthUser | null {
   try {
     const payload = jwt.verify(token, config.jwtSecret) as any;
+    const resolvedId = Number(payload.id ?? payload.userId ?? payload.sub);
+    if (!Number.isInteger(resolvedId) || resolvedId <= 0) {
+      return null;
+    }
     return {
-      id: payload.id || payload.sub || payload.userId,
+      id: resolvedId,
       email: payload.email,
       role: payload.role || 'employee',
-      companyId: payload.companyId || payload.company_id || 1,
+      companyId: payload.companyId ?? payload.company_id ?? null,
     };
   } catch {
     return null;

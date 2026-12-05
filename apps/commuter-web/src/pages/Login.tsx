@@ -20,6 +20,7 @@ export const Login: React.FC<LoginProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (initialEmail) {
@@ -131,12 +132,21 @@ export const Login: React.FC<LoginProps> = ({
                 </label>
                 <button
                   type="button"
-                  onClick={() => alert('Please contact your enterprise IT administrator to reset your corporate pass credentials.')}
-                  className="text-xs text-secondary font-semibold hover:underline"
+                  onClick={() =>
+                    setInfoMessage(
+                      'Please contact your enterprise IT administrator to reset your corporate pass credentials.'
+                    )
+                  }
+                  className="text-xs text-secondary font-semibold hover:underline cursor-pointer"
                 >
                   Forgot password?
                 </button>
               </div>
+              {infoMessage && (
+                <div className="p-2.5 rounded-lg bg-slate-100 text-slate-700 text-[11px] border border-slate-200">
+                  {infoMessage}
+                </div>
+              )}
               <div className="relative group">
                 <span className="material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-outline group-focus-within:text-primary transition-colors text-[20px]">
                   lock

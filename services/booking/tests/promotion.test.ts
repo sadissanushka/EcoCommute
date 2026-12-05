@@ -1,6 +1,7 @@
 import request from 'supertest';
 import express from 'express';
 import { bookingRouter } from '../src/routes/booking.routes';
+import { JWT_SECRET } from '../src/middleware/auth';
 import { pool } from '../src/db/pool';
 import jwt from 'jsonwebtoken';
 
@@ -8,7 +9,7 @@ const app = express();
 app.use(express.json());
 app.use('/', bookingRouter);
 
-const JWT_SECRET = process.env.JWT_SECRET || 'super-secret-jwt-key-for-dev-change-in-prod-2026!';
+// Uses exported JWT_SECRET from middleware/auth
 
 function makeToken(userId: number, role: 'employee' | 'driver' | 'admin' | 'policymaker' = 'employee') {
   return jwt.sign(

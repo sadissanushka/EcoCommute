@@ -18,9 +18,17 @@ const WALLET_SERVICE_URL = process.env.WALLET_SERVICE_URL || 'http://localhost:8
 const SAFETY_SERVICE_URL = process.env.SAFETY_SERVICE_URL || 'http://localhost:4400';
 const ANALYTICS_SERVICE_URL = process.env.ANALYTICS_SERVICE_URL || 'http://localhost:8085';
 
+// Trust first proxy hop (Nginx) so rate limiting is per client IP, not Nginx IP
+app.set('trust proxy', 1);
+
 // 1. Security Headers & CORS
 app.use(helmet());
-app.use(cors({ origin: process.env.CORS_ORIGIN || '*' }));
+const rawCorsOrigin = process.env.CORS_ORIGIN;
+const corsOrigin =
+  !rawCorsOrigin || rawCorsOrigin === '*'
+    ? '*'
+    : rawCorsOrigin.split(',').map((o) => o.trim()).filter(Boolean);
+app.use(cors({ origin: corsOrigin }));
 
 // 2. Request Correlation ID
 app.use((req: Request, res: Response, next: NextFunction) => {
@@ -52,14 +60,18 @@ app.get('/health', (_req: Request, res: Response) => {
     status: 'ok',
     service: 'api-gateway',
     timestamp: new Date().toISOString(),
-    routes: {
-      auth: AUTH_SERVICE_URL,
-      booking: BOOKING_SERVICE_URL,
-      routing: ROUTING_SERVICE_URL,
-      wallet: WALLET_SERVICE_URL,
-      safety: SAFETY_SERVICE_URL,
-      analytics: ANALYTICS_SERVICE_URL,
-    },
+    ...(process.env.NODE_ENV !== 'production'
+      ? {
+          routes: {
+            auth: AUTH_SERVICE_URL,
+            booking: BOOKING_SERVICE_URL,
+            routing: ROUTING_SERVICE_URL,
+            wallet: WALLET_SERVICE_URL,
+            safety: SAFETY_SERVICE_URL,
+            analytics: ANALYTICS_SERVICE_URL,
+          },
+        }
+      : {}),
   });
 });
 
@@ -71,6 +83,12 @@ function buildProxy(target: string, pathFilter: string | string[], pathRewriteRu
     pathFilter,
     pathRewrite: pathRewriteRule,
     on: {
+      proxyRes: (proxyRes) => {
+        delete proxyRes.headers['access-control-allow-origin'];
+        delete proxyRes.headers['access-control-allow-credentials'];
+        delete proxyRes.headers['access-control-allow-methods'];
+        delete proxyRes.headers['access-control-allow-headers'];
+      },
       error: (err, _req, res) => {
         console.error(`Proxy error targeting ${target}:`, err);
         const clientRes = res as Response;
@@ -79,7 +97,7 @@ function buildProxy(target: string, pathFilter: string | string[], pathRewriteRu
             error: {
               code: 'BAD_GATEWAY',
               message: 'Downstream microservice is unavailable',
-              details: { target, error: err.message },
+              details: process.env.NODE_ENV !== 'production' ? { target, error: err.message } : {},
             },
           });
         }
@@ -93,10 +111,12 @@ function buildProxy(target: string, pathFilter: string | string[], pathRewriteRu
 // Auth Service (/auth, /api/v1/auth)
 app.use(buildProxy(AUTH_SERVICE_URL, ['/auth', '/api/v1/auth'], { '^/api/v1/auth': '/auth' }));
 
-// Booking Service (/trips, /bookings, /vehicles, /shuttle-routes)
+// Booking Service (/trips, /bookings, /vehicles, /waitlist, /admin)
 app.use(buildProxy(BOOKING_SERVICE_URL, ['/trips', '/api/v1/trips'], { '^/api/v1/trips': '/trips' }));
 app.use(buildProxy(BOOKING_SERVICE_URL, ['/bookings', '/api/v1/bookings'], { '^/api/v1/bookings': '/bookings' }));
 app.use(buildProxy(BOOKING_SERVICE_URL, ['/vehicles', '/api/v1/vehicles'], { '^/api/v1/vehicles': '/vehicles' }));
+app.use(buildProxy(BOOKING_SERVICE_URL, ['/waitlist', '/api/v1/waitlist'], { '^/api/v1/waitlist': '/waitlist' }));
+app.use(buildProxy(BOOKING_SERVICE_URL, ['/admin', '/api/v1/admin'], { '^/api/v1/admin': '/admin' }));
 
 // Routing Service (/route, /rides, /matches)
 app.use(buildProxy(ROUTING_SERVICE_URL, ['/route', '/api/v1/route'], { '^/api/v1/route': '/route' }));
@@ -104,14 +124,14 @@ app.use(buildProxy(ROUTING_SERVICE_URL, ['/rides', '/api/v1/rides'], { '^/api/v1
 app.use(buildProxy(ROUTING_SERVICE_URL, ['/matches', '/api/v1/matches'], { '^/api/v1/matches': '/matches' }));
 
 // Microservices proxy routing: Wallet & Carbon, Safety & Real-time, Analytics
-app.use(buildProxy(WALLET_SERVICE_URL, ['/wallet', '/api/v1/wallet']));
-app.use(buildProxy(WALLET_SERVICE_URL, ['/carbon', '/api/v1/carbon']));
-app.use(buildProxy(WALLET_SERVICE_URL, ['/fair-split', '/api/v1/fair-split']));
-app.use(buildProxy(SAFETY_SERVICE_URL, ['/safety', '/api/v1/safety']));
-app.use(buildProxy(SAFETY_SERVICE_URL, ['/otp', '/api/v1/otp']));
-app.use(buildProxy(SAFETY_SERVICE_URL, ['/sos', '/api/v1/sos']));
-app.use(buildProxy(ANALYTICS_SERVICE_URL, ['/analytics', '/api/v1/analytics']));
-app.use(buildProxy(ANALYTICS_SERVICE_URL, ['/gov', '/api/v1/gov']));
+app.use(buildProxy(WALLET_SERVICE_URL, ['/wallet', '/api/v1/wallet'], { '^/api/v1/wallet': '/wallet' }));
+app.use(buildProxy(WALLET_SERVICE_URL, ['/carbon', '/api/v1/carbon'], { '^/api/v1/carbon': '/carbon' }));
+app.use(buildProxy(WALLET_SERVICE_URL, ['/fair-split', '/api/v1/fair-split'], { '^/api/v1/fair-split': '/fair-split' }));
+app.use(buildProxy(SAFETY_SERVICE_URL, ['/safety', '/api/v1/safety'], { '^/api/v1/safety': '/safety' }));
+app.use(buildProxy(SAFETY_SERVICE_URL, ['/otp', '/api/v1/otp'], { '^/api/v1/otp': '/otp' }));
+app.use(buildProxy(SAFETY_SERVICE_URL, ['/sos', '/api/v1/sos'], { '^/api/v1/sos': '/sos' }));
+app.use(buildProxy(ANALYTICS_SERVICE_URL, ['/analytics', '/api/v1/analytics'], { '^/api/v1/analytics': '/analytics' }));
+app.use(buildProxy(ANALYTICS_SERVICE_URL, ['/gov', '/api/v1/gov'], { '^/api/v1/gov': '/gov' }));
 
 // 7. Global 404 Fallback
 app.use((_req: Request, res: Response) => {

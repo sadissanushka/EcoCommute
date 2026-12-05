@@ -3,6 +3,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import dotenv from 'dotenv';
 import { bookingRouter } from './routes/booking.routes';
+import { adminRouter } from './routes/admin.routes';
 import { pool } from './db/pool';
 import { expireStaleHolds } from './services/seatAllocation';
 
@@ -12,7 +13,12 @@ const app = express();
 const PORT = process.env.PORT || 3002;
 
 app.use(helmet());
-app.use(cors({ origin: process.env.CORS_ORIGIN || '*' }));
+const rawCorsOrigin = process.env.CORS_ORIGIN;
+const corsOrigin =
+  !rawCorsOrigin || rawCorsOrigin === '*'
+    ? '*'
+    : rawCorsOrigin.split(',').map((o) => o.trim()).filter(Boolean);
+app.use(cors({ origin: corsOrigin }));
 app.use(express.json());
 
 // Health check
@@ -31,13 +37,14 @@ app.get('/health', async (_req: Request, res: Response) => {
       service: 'booking-service',
       timestamp: new Date().toISOString(),
       database: 'unreachable',
-      error: err.message,
+      error: process.env.NODE_ENV === 'production' ? 'Database health check failed' : err.message,
     });
   }
 });
 
-// Mount booking endpoints
+// Mount booking and admin endpoints
 app.use('/', bookingRouter);
+app.use('/admin', adminRouter);
 
 // Global 404 handler
 app.use((_req: Request, res: Response) => {
@@ -56,7 +63,10 @@ app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
   res.status(err.status || 500).json({
     error: {
       code: err.code || 'INTERNAL_SERVER_ERROR',
-      message: err.message || 'An unexpected error occurred',
+      message:
+        process.env.NODE_ENV === 'production'
+          ? 'An unexpected error occurred'
+          : err.message || 'An unexpected error occurred',
       details: process.env.NODE_ENV === 'development' ? err.stack : {},
     },
   });
