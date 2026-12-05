@@ -10,10 +10,14 @@ import {
   SosMessageSchema,
 } from '../types';
 
-// Per-trip active anomaly detectors
+// Per-trip active anomaly detectors (pruned automatically when trip room empties)
 export const activeDetectors = new Map<number, TripDetectorStateMachine>();
 // Per-trip cached route boundaries
 export const cachedRouteBoundaries = new Map<number, [number, number][]>();
+
+roomManager.onTripRoomEmpty((tripId: number) => {
+  activeDetectors.delete(tripId);
+});
 
 export async function loadRouteBoundary(tripId: number): Promise<[number, number][]> {
   if (cachedRouteBoundaries.has(tripId)) {
@@ -27,24 +31,25 @@ export async function loadRouteBoundary(tripId: number): Promise<[number, number
       [tripId]
     );
 
-    if (res.rows.length > 0 && res.rows[0].geojson) {
+    if (res.rows.length > 0 && res.rows[0].geojson && Array.isArray(res.rows[0].geojson.coordinates)) {
       const coords = res.rows[0].geojson.coordinates as [number, number][];
       cachedRouteBoundaries.set(tripId, coords);
       return coords;
     }
+    return [];
   } catch {
-    // Fallback default corridor (Kaduwela - Colombo)
+    if (process.env.NODE_ENV === 'test') {
+      const testCorridor: [number, number][] = [
+        [79.9832, 6.9319],
+        [79.9547, 6.9042],
+        [79.9234, 6.8996],
+        [79.8967, 6.9085],
+        [79.8428, 6.9344],
+      ];
+      return testCorridor;
+    }
+    return [];
   }
-
-  const defaultCoords: [number, number][] = [
-    [79.9832, 6.9319],
-    [79.9547, 6.9042],
-    [79.9234, 6.8996],
-    [79.8967, 6.9085],
-    [79.8428, 6.9344],
-  ];
-  cachedRouteBoundaries.set(tripId, defaultCoords);
-  return defaultCoords;
 }
 
 export function handleWebSocketMessage(ws: ConnectedSocket, data: Buffer | string): void {
@@ -123,6 +128,24 @@ export function handleWebSocketMessage(ws: ConnectedSocket, data: Buffer | strin
     // Verify socket is subscribed to this trip room
     if (!ws.rooms.has(roomName)) {
       ws.send(JSON.stringify({ v: 1, type: 'error', code: 'NOT_IN_ROOM', message: 'Must join trip room first' }));
+      return;
+    }
+
+    // Restrict shuttle location publishing to assigned drivers or admins
+    if (ws.user.role !== 'driver' && ws.user.role !== 'admin') {
+      ws.send(
+        JSON.stringify({
+          v: 1,
+          type: 'error',
+          code: 'FORBIDDEN',
+          message: 'Only drivers or administrators may publish vehicle telemetry',
+        })
+      );
+      return;
+    }
+
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      ws.send(JSON.stringify({ v: 1, type: 'error', code: 'INVALID_PAYLOAD', message: 'Coordinates must be finite numbers' }));
       return;
     }
 
@@ -223,6 +246,11 @@ export function handleWebSocketMessage(ws: ConnectedSocket, data: Buffer | strin
 
     const { tripId, lat, lng, note } = valid.data;
     const roomName = `trip:${tripId}`;
+
+    if (!ws.rooms.has(roomName)) {
+      ws.send(JSON.stringify({ v: 1, type: 'error', code: 'NOT_IN_ROOM', message: 'Must join trip room before triggering SOS' }));
+      return;
+    }
 
     const sosPayload = {
       v: 1,

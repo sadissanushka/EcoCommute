@@ -10,21 +10,13 @@ interface LiveTrackingProps {
   onNavigateToBooking?: () => void;
 }
 
-const DEFAULT_CORRIDOR_COORDS: MapCoordinate[] = [
-  { lat: 6.9315, lng: 79.9822 }, // Kaduwela Interchange
-  { lat: 6.9042, lng: 79.9547 }, // Malabe Junction
-  { lat: 6.8996, lng: 79.9234 }, // Battaramulla
-  { lat: 6.9085, lng: 79.8967 }, // Rajagiriya
-  { lat: 6.9344, lng: 79.8428 }, // Colombo Fort
-];
-
 export const LiveTracking: React.FC<LiveTrackingProps> = ({
   tripId: propTripId,
   onOpenSos,
   onBack,
   onNavigateToBooking,
 }) => {
-  const [activeTripId, setActiveTripId] = useState<number>(propTripId || 1);
+  const [activeTripId, setActiveTripId] = useState<number | null>(propTripId ?? null);
   const [myBookings, setMyBookings] = useState<MyBooking[]>([]);
   const [tripDetails, setTripDetails] = useState<ShuttleTrip | null>(null);
   const [availableTrips, setAvailableTrips] = useState<ShuttleTrip[]>([]);
@@ -56,7 +48,8 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
   });
 
   const [showDriverModal, setShowDriverModal] = useState<boolean>(false);
-  const [sosStatus, setSosStatus] = useState<'idle' | 'sending' | 'active'>('idle');
+  const [sosStatus, setSosStatus] = useState<'idle' | 'sending' | 'active' | 'error'>('idle');
+  const [sosErrorMsg, setSosErrorMsg] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const geoWatchIdRef = useRef<number | null>(null);
@@ -134,10 +127,14 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
           targetTripId = trips[0].id;
         }
 
-        const resolvedTripId = targetTripId || 1;
+        const resolvedTripId = targetTripId ?? null;
         setActiveTripId(resolvedTripId);
 
-        // Fetch detailed route stops and driver information
+        if (!resolvedTripId) {
+          return;
+        }
+
+        // Fetch detailed route stops and real high-res corridor geometry
         try {
           const [details, corridor] = await Promise.all([
             bookingApi.getTripDetails(resolvedTripId).catch(() => null),
@@ -145,10 +142,10 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
           ]);
           if (isMounted) {
             if (details) setTripDetails(details);
-            if (corridor && corridor.length > 5) setSmoothCorridor(corridor);
+            if (corridor && corridor.length >= 2) setSmoothCorridor(corridor);
           }
         } catch {
-          // Fallback
+          // Real trip/corridor unavailable
         }
       } finally {
         if (isMounted) setIsLoading(false);
@@ -268,24 +265,40 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
     );
   };
 
-  // Connect to Module 4 Safety WebSocket server
+  // Connect to Module 4 Safety WebSocket server with short-lived WS ticket
   useEffect(() => {
-    const token = getAccessToken();
+    if (!activeTripId) {
+      setWsConnected(false);
+      return;
+    }
+
+    let cancelled = false;
+    let ws: WebSocket | null = null;
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsHost =
       window.location.port === '5173'
         ? `${window.location.hostname || 'localhost'}:14400`
         : window.location.host;
-    const wsUrl = `${protocol}//${wsHost}/ws`;
 
-    let ws: WebSocket;
-    try {
-      ws = new WebSocket(wsUrl, token ? [`bearer.${token}`] : undefined);
+    async function connectSocket() {
+      let wsUrl = `${protocol}//${wsHost}/ws`;
+      const ticket = await safetyApi.getSafetyTicket().catch(() => null);
+      if (cancelled) return;
+
+      const token = getAccessToken();
+      if (ticket) {
+        wsUrl = `${wsUrl}?ticket=${encodeURIComponent(ticket)}`;
+      }
+      if (!ticket && !token) {
+        return;
+      }
+
+      ws = new WebSocket(wsUrl, !ticket && token ? [`bearer.${token}`] : undefined);
       wsRef.current = ws;
 
       ws.onopen = () => {
+        if (!ws) return;
         setWsConnected(true);
-        // Send join room RFC 6455 message
         ws.send(
           JSON.stringify({
             v: 1,
@@ -294,9 +307,8 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
           })
         );
 
-        // Ping keepalive every 25s
         keepaliveTimerRef.current = setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
+          if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'ping' }));
           }
         }, 25000);
@@ -310,7 +322,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
             setParticipantsCount(
               Array.isArray(msg.participants) ? msg.participants.length : 1
             );
-            if (Array.isArray(msg.corridor) && msg.corridor.length > 5) {
+            if (Array.isArray(msg.corridor) && msg.corridor.length >= 2) {
               setSmoothCorridor(msg.corridor);
             }
           }
@@ -325,7 +337,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
             }));
           }
 
-          if (msg.type === 'anomaly') {
+          if (msg.type === 'deviation' || msg.type === 'anomaly') {
             setTelemetry((prev) => ({
               ...prev,
               isDeviated: true,
@@ -348,13 +360,15 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
       ws.onerror = () => {
         setWsConnected(false);
       };
-    } catch {
-      setWsConnected(false);
     }
 
+    connectSocket().catch(() => setWsConnected(false));
+
     return () => {
+      cancelled = true;
       if (keepaliveTimerRef.current) clearInterval(keepaliveTimerRef.current);
       if (wsRef.current) wsRef.current.close();
+      if (ws) ws.close();
     };
   }, [activeTripId]);
 
@@ -368,56 +382,69 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
   // Trigger Real SOS Dispatch
   const handleTriggerSos = async () => {
     setSosStatus('sending');
+    setSosErrorMsg(null);
     try {
+      const lat = userLocation?.lat ?? vehicleLocation?.lat;
+      const lng = userLocation?.lng ?? vehicleLocation?.lng;
       await safetyApi.triggerSos({
-        tripId: activeTripId,
-        lat: userLocation?.lat || vehicleLocation?.lat,
-        lng: userLocation?.lng || vehicleLocation?.lng,
+        ...(activeTripId ? { tripId: activeTripId } : {}),
+        ...(lat !== undefined && lng !== undefined ? { lat, lng } : {}),
         note: 'Live commute emergency assistance request from mobile web client',
       });
       setSosStatus('active');
-    } catch {
-      setSosStatus('active');
+    } catch (err: any) {
+      setSosStatus('error');
+      setSosErrorMsg(err?.message || 'Failed to dispatch SOS alert.');
     }
   };
 
-  // Compute Route Polyline & Markers from high-res smooth corridor or stops
+  // Compute Route Polyline & Markers strictly from PostGIS corridor or real trip stops
   const routePolyline: MapCoordinate[] = React.useMemo(() => {
-    if (smoothCorridor.length > 5) {
+    if (smoothCorridor.length >= 2) {
       return smoothCorridor;
     }
     if (tripDetails?.stops && tripDetails.stops.length >= 2) {
-      return tripDetails.stops.map((s: any) => ({
-        lat: Number(s.lat),
-        lng: Number(s.lng),
-      }));
+      return tripDetails.stops
+        .filter((s: any) => Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lng)))
+        .map((s: any) => ({
+          lat: Number(s.lat),
+          lng: Number(s.lng),
+        }));
     }
-    return DEFAULT_CORRIDOR_COORDS;
+    return [];
   }, [smoothCorridor, tripDetails]);
 
   const mapMarkers: SharedMapMarker[] = React.useMemo(() => {
     if (tripDetails?.stops && tripDetails.stops.length > 0) {
-      return tripDetails.stops.map((s: any, idx: number) => ({
-        lat: Number(s.lat),
-        lng: Number(s.lng),
-        label: s.name || s.stopName || String(idx + 1),
-        color:
-          idx === 0
-            ? '#0d631b'
-            : idx === (tripDetails.stops?.length ?? 1) - 1
-              ? '#005db7'
-              : '#0284c7',
-      }));
+      return tripDetails.stops
+        .filter((s: any) => Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lng)))
+        .map((s: any, idx: number) => ({
+          lat: Number(s.lat),
+          lng: Number(s.lng),
+          label: s.name || s.stopName || String(idx + 1),
+          color:
+            idx === 0
+              ? '#0d631b'
+              : idx === (tripDetails.stops?.length ?? 1) - 1
+                ? '#005db7'
+                : '#0284c7',
+        }));
     }
-    return DEFAULT_CORRIDOR_COORDS.map((c, idx) => ({
-      lat: c.lat,
-      lng: c.lng,
-      label: idx === 0 ? 'Origin' : idx === DEFAULT_CORRIDOR_COORDS.length - 1 ? 'CBD Fort' : `Stop ${idx + 1}`,
-      color: idx === 0 ? '#0d631b' : idx === DEFAULT_CORRIDOR_COORDS.length - 1 ? '#005db7' : '#0284c7',
-    }));
-  }, [tripDetails]);
+    if (smoothCorridor.length >= 2) {
+      return [
+        { lat: smoothCorridor[0].lat, lng: smoothCorridor[0].lng, label: 'Origin', color: '#0d631b' },
+        {
+          lat: smoothCorridor[smoothCorridor.length - 1].lat,
+          lng: smoothCorridor[smoothCorridor.length - 1].lng,
+          label: 'Destination',
+          color: '#005db7',
+        },
+      ];
+    }
+    return [];
+  }, [tripDetails, smoothCorridor]);
 
-  const activeBooking = myBookings.find((b) => b.tripId === activeTripId);
+  const activeBooking = activeTripId ? myBookings.find((b) => b.tripId === activeTripId) : undefined;
 
   return (
     <div className="relative w-full h-[calc(100vh-64px)] overflow-hidden font-sans bg-surface flex flex-col">
@@ -435,12 +462,15 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <span className="text-xs font-bold text-on-surface">
-                  {tripDetails?.routeName || (activeBooking ? activeBooking.routeName : 'Kaduwela Express')}
+                  {tripDetails?.routeName || (activeBooking ? activeBooking.routeName : 'Active Shuttle Stream')}
                 </span>
                 <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-surface-container-high text-on-surface-variant font-medium">
-                  Trip #{activeTripId}
+                  {activeTripId ? `Trip #${activeTripId}` : 'No Trip Selected'}
                 </span>
               </div>
+              {sosErrorMsg && (
+                <div className="text-[10px] text-red-600 font-semibold">{sosErrorMsg}</div>
+              )}
               <div className="text-[10px] text-on-surface-variant flex items-center gap-2">
                 <span>{wsConnected ? 'RFC 6455 Telematics Live' : 'Connecting Stream...'}</span>
                 {participantsCount > 0 && <span>· {participantsCount} in room</span>}

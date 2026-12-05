@@ -80,4 +80,26 @@ describe('Step 2.2: SOS Emergency Trigger & Resolution Lifecycle', () => {
     expect(res.body.event.status).toBe('resolved');
     expect(res.body.event.note).toContain('Flat tire safely repaired');
   });
+
+  it('denies non-admin employee from acknowledging SOS alerts with 403 FORBIDDEN', async () => {
+    const res = await request(app)
+      .post(`/safety/sos/${createdSosId}/ack`)
+      .set('Authorization', `Bearer ${employeeToken}`);
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe('FORBIDDEN');
+  });
+
+  it('denies resolving another user SOS alert by non-admin employee with 403 FORBIDDEN', async () => {
+    const otherEmployeeToken = jwt.sign(
+      { id: 99, email: 'other@syscolabs.com', role: 'employee', companyId: 1 },
+      config.jwtSecret,
+      { expiresIn: '1h' }
+    );
+    const res = await request(app)
+      .post(`/safety/sos/${createdSosId}/resolve`)
+      .set('Authorization', `Bearer ${otherEmployeeToken}`)
+      .send({ note: 'Unauthorized resolve attempt' });
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe('FORBIDDEN');
+  });
 });

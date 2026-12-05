@@ -16,7 +16,7 @@ import { roomManager } from './websocket/rooms';
 export const app = express();
 
 app.use(helmet({ contentSecurityPolicy: false }));
-app.use(cors());
+app.use(cors({ origin: process.env.CORS_ORIGIN || '*' }));
 app.use(express.json());
 app.use(express.static('public'));
 
@@ -31,11 +31,16 @@ app.use('/sos', sosRouter);
 app.get('/safety/corridor/:tripId', async (req, res) => {
   try {
     const tripId = parseInt(req.params.tripId, 10);
+    if (!Number.isInteger(tripId) || tripId <= 0) {
+      return res.status(400).json({ error: 'INVALID_TRIP_ID', message: 'Trip ID must be a positive integer' });
+    }
     const { loadRouteBoundary } = await import('./websocket/handler');
     const coords = await loadRouteBoundary(tripId);
     res.json({ tripId, coordinates: coords.map(([lng, lat]) => ({ lat, lng })) });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({
+      error: config.nodeEnv === 'production' ? 'Failed to fetch route corridor' : err.message,
+    });
   }
 });
 
@@ -174,3 +179,7 @@ const heartbeatInterval = setInterval(() => {
     authWs.ping();
   }
 }, config.heartbeatIntervalMs).unref();
+
+wss.on('close', () => {
+  clearInterval(heartbeatInterval);
+});

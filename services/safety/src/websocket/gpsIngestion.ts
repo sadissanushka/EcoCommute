@@ -31,7 +31,18 @@ export class GpsIngestionBuffer {
    * Discards points with accuracy > 100 meters.
    */
   public enqueue(point: BufferedGpsPoint): boolean {
-    if (point.accuracyM !== undefined && point.accuracyM > 100.0) {
+    if (
+      !Number.isFinite(point.lat) ||
+      !Number.isFinite(point.lng) ||
+      point.lat < -90 ||
+      point.lat > 90 ||
+      point.lng < -180 ||
+      point.lng > 180
+    ) {
+      return false;
+    }
+
+    if (point.accuracyM !== undefined && (!Number.isFinite(point.accuracyM) || point.accuracyM > 100.0 || point.accuracyM < 0)) {
       return false; // filtered out
     }
 
@@ -113,8 +124,11 @@ export class GpsIngestionBuffer {
 
       return pointsToInsert.length;
     } catch {
-      // In offline/test environments without DB, log gracefully
-      return pointsToInsert.length;
+      // Re-queue on transient failure up to overflow cap in non-test environments
+      if (process.env.NODE_ENV !== 'test' && this.buffer.length + pointsToInsert.length <= 200) {
+        this.buffer.unshift(...pointsToInsert);
+      }
+      return 0;
     }
   }
 

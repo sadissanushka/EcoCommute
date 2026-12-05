@@ -1,41 +1,63 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { safetyApi } from '../api/client';
+import { bookingApi, safetyApi } from '../api/client';
 
 interface EmergencySosProps {
   onBack: () => void;
 }
 
-export const EmergencySos: React.FC<EmergencySosProps> = ({ onBack }) => {
+export const EmergencySos: React.FC<EmergencySosProps> = ({ onBack: _onBack }) => {
   const [holding, setHolding] = useState(false);
   const [progress, setProgress] = useState(0); // 0 to 100
   const [triggered, setTriggered] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [showConfirmModal, setShowConfirmModal] = useState(false);
+  const [activeTripId, setActiveTripId] = useState<number | undefined>(undefined);
+  const [sosError, setSosError] = useState<string | null>(null);
+  const [geoError, setGeoError] = useState<string | null>(null);
   const [coords, setCoords] = useState<{ lat: number; lng: number; accuracy?: number } | null>(null);
 
   const progressIntervalRef = useRef<any>(null);
 
-  // Acquire real GPS position on mount
+  // Acquire real GPS position and active trip ID on mount
   useEffect(() => {
+    bookingApi
+      .getMyBookings()
+      .then((bookings) => {
+        const active = bookings.find((b) => b.status === 'confirmed' || b.status === 'boarded');
+        if (active) setActiveTripId(active.tripId);
+      })
+      .catch(() => {});
+
     if ('geolocation' in navigator) {
       navigator.geolocation.getCurrentPosition(
         (pos) => {
+          setGeoError(null);
           setCoords({
             lat: pos.coords.latitude,
             lng: pos.coords.longitude,
             accuracy: Math.round(pos.coords.accuracy),
           });
         },
-        () => {
-          // Fallback Colombo CBD coordinates if permission denied
-          setCoords({ lat: 6.9271, lng: 79.8612, accuracy: 50 });
+        (err) => {
+          setGeoError(
+            err.code === err.PERMISSION_DENIED
+              ? 'Location permission denied — SOS will still dispatch without GPS coordinates.'
+              : 'GPS signal unavailable — SOS can still dispatch to safety desk.'
+          );
         },
         { enableHighAccuracy: true, timeout: 10000 }
       );
+    } else {
+      setGeoError('Geolocation is unsupported in this browser.');
     }
+
+    return () => {
+      if (progressIntervalRef.current) clearInterval(progressIntervalRef.current);
+    };
   }, []);
 
   const startHold = () => {
-    if (triggered) return;
+    if (triggered || submitting) return;
     setHolding(true);
     setProgress(0);
 
@@ -49,13 +71,14 @@ export const EmergencySos: React.FC<EmergencySosProps> = ({ onBack }) => {
 
       if (pct >= 100) {
         clearInterval(progressIntervalRef.current);
-        activateSos();
+        setHolding(false);
+        setShowConfirmModal(true);
       }
     }, 50);
   };
 
   const endHold = () => {
-    if (triggered) return;
+    if (triggered || submitting) return;
     setHolding(false);
     setProgress(0);
     if (progressIntervalRef.current) {
@@ -64,18 +87,20 @@ export const EmergencySos: React.FC<EmergencySosProps> = ({ onBack }) => {
   };
 
   const activateSos = async () => {
-    setTriggered(true);
+    setShowConfirmModal(false);
     setSubmitting(true);
+    setSosError(null);
 
     try {
       await safetyApi.triggerSos({
-        tripId: 1,
-        lat: coords?.lat || 6.9271,
-        lng: coords?.lng || 79.8612,
+        ...(activeTripId ? { tripId: activeTripId } : {}),
+        ...(coords ? { lat: coords.lat, lng: coords.lng } : {}),
         note: 'Manual commuter SOS initiated from web client',
       });
-    } catch {
-      // Handled cleanly
+      setTriggered(true);
+    } catch (err: any) {
+      setSosError(err?.message || 'Failed to dispatch SOS alert to safety service.');
+      setProgress(0);
     } finally {
       setSubmitting(false);
     }
@@ -110,7 +135,7 @@ export const EmergencySos: React.FC<EmergencySosProps> = ({ onBack }) => {
                 <span className="block text-xs font-bold text-on-surface truncate">
                   {coords
                     ? `${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)} (±${coords.accuracy || 10}m)`
-                    : 'Acquiring GPS location...'}
+                    : geoError || 'Acquiring GPS location...'}
                 </span>
               </div>
             </div>
@@ -128,6 +153,19 @@ export const EmergencySos: React.FC<EmergencySosProps> = ({ onBack }) => {
             </span>
           </div>
         </div>
+
+        {sosError && (
+          <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center justify-between gap-2">
+            <span>{sosError}</span>
+            <button
+              type="button"
+              onClick={activateSos}
+              className="px-2.5 py-1 rounded-lg bg-red-600 text-white font-bold text-[11px] cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        )}
 
         {/* Primary SOS Trigger Card */}
         <div className="w-full bg-error-container text-on-error-container rounded-3xl p-6 shadow-md flex flex-col items-center text-center border border-error/20">
@@ -262,6 +300,37 @@ export const EmergencySos: React.FC<EmergencySosProps> = ({ onBack }) => {
           </div>
         </div>
       </div>
+
+      {/* Explicit SOS Confirmation Modal */}
+      {showConfirmModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl p-5 max-w-sm w-full border border-slate-200 flex flex-col gap-3">
+            <h3 className="text-base font-bold text-slate-900">Confirm Emergency SOS</h3>
+            <p className="text-xs text-slate-600">
+              Dispatch an emergency SOS alert to the 24/7 Corporate Safety Desk{coords ? ` with your live coordinates (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})` : ''}?
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowConfirmModal(false);
+                  setProgress(0);
+                }}
+                className="px-3 py-1.5 rounded-xl bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={activateSos}
+                className="px-3 py-1.5 rounded-xl bg-red-600 text-white text-xs font-bold cursor-pointer"
+              >
+                Confirm &amp; Dispatch
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 };

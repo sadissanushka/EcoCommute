@@ -25,7 +25,8 @@ export function haversineDistanceMeters(p1: LatLng, p2: LatLng): number {
   const a =
     Math.sin(dLat / 2) * Math.sin(dLat / 2) +
     Math.cos(lat1Rad) * Math.cos(lat2Rad) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  const clampedA = Math.min(1, Math.max(0, a));
+  const c = 2 * Math.atan2(Math.sqrt(clampedA), Math.sqrt(1 - clampedA));
 
   return EARTH_RADIUS_M * c;
 }
@@ -39,6 +40,10 @@ export function pointToRouteDistanceMeters(
   polylineLngLat: [number, number][],
   searchWindow?: { startIndex: number; windowSize: number }
 ): { minDistanceMeters: number; nearestSegmentIndex: number; projectedRatio: number } {
+  if (!Number.isFinite(point.lat) || !Number.isFinite(point.lng)) {
+    return { minDistanceMeters: 0, nearestSegmentIndex: 0, projectedRatio: 0 };
+  }
+
   if (!polylineLngLat || polylineLngLat.length === 0) {
     return { minDistanceMeters: 0, nearestSegmentIndex: 0, projectedRatio: 0 };
   }
@@ -74,6 +79,9 @@ export function pointToRouteDistanceMeters(
     const aLat = polylineLngLat[i][1];
     const bLng = polylineLngLat[i + 1][0];
     const bLat = polylineLngLat[i + 1][1];
+    if (!Number.isFinite(aLng) || !Number.isFinite(aLat) || !Number.isFinite(bLng) || !Number.isFinite(bLat)) {
+      continue;
+    }
 
     // Project A and B to local Cartesian meters relative to point P
     const ax = (aLng - point.lng) * mPerDegLng;
@@ -105,7 +113,7 @@ export function pointToRouteDistanceMeters(
   }
 
   return {
-    minDistanceMeters: Math.round(minDistance * 10) / 10,
+    minDistanceMeters: Number.isFinite(minDistance) ? Math.round(minDistance * 10) / 10 : 0,
     nearestSegmentIndex: nearestSegment,
     projectedRatio: bestRatio,
   };

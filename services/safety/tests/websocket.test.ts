@@ -153,4 +153,32 @@ describe('Step 1.2 & 1.3: Real-Time WebSocket Server & Two-Client Demo Suite', (
       done();
     });
   });
+
+  it('denies non-driver employee from broadcasting location telemetry with FORBIDDEN error', (done) => {
+    const riderTicket = createTestTicket(5, 'emp1@syscolabs.com', 'employee', 1);
+    const ws = new WebSocket(`ws://localhost:${serverPort}/ws?ticket=${riderTicket}`);
+
+    ws.on('open', () => {
+      ws.send(JSON.stringify({ v: 1, type: 'join', tripId: 1 }));
+    });
+
+    ws.on('message', (data) => {
+      const msg = JSON.parse(data.toString());
+      if (msg.type === 'joined') {
+        ws.send(
+          JSON.stringify({
+            v: 1,
+            type: 'location',
+            tripId: 1,
+            lat: 6.9042,
+            lng: 79.9547,
+          })
+        );
+      } else if (msg.type === 'error') {
+        expect(msg.code).toBe('FORBIDDEN');
+        ws.close();
+        done();
+      }
+    });
+  });
 });
