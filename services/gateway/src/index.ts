@@ -23,7 +23,12 @@ app.set('trust proxy', 1);
 
 // 1. Security Headers & CORS
 app.use(helmet());
-app.use(cors({ origin: process.env.CORS_ORIGIN || '*' }));
+const rawCorsOrigin = process.env.CORS_ORIGIN;
+const corsOrigin =
+  !rawCorsOrigin || rawCorsOrigin === '*'
+    ? '*'
+    : rawCorsOrigin.split(',').map((o) => o.trim()).filter(Boolean);
+app.use(cors({ origin: corsOrigin }));
 
 // 2. Request Correlation ID
 app.use((req: Request, res: Response, next: NextFunction) => {
@@ -78,6 +83,12 @@ function buildProxy(target: string, pathFilter: string | string[], pathRewriteRu
     pathFilter,
     pathRewrite: pathRewriteRule,
     on: {
+      proxyRes: (proxyRes) => {
+        delete proxyRes.headers['access-control-allow-origin'];
+        delete proxyRes.headers['access-control-allow-credentials'];
+        delete proxyRes.headers['access-control-allow-methods'];
+        delete proxyRes.headers['access-control-allow-headers'];
+      },
       error: (err, _req, res) => {
         console.error(`Proxy error targeting ${target}:`, err);
         const clientRes = res as Response;
