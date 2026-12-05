@@ -240,4 +240,116 @@ describe('Module 2 - Authentication Service Tests (Interim Step 1.5)', () => {
       expect(res.body.error.code).toBe('UNVERIFIED_CORPORATE_EMAIL');
     });
   });
+
+  describe('Security & Profile Hardening', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    test('POST /auth/register rejects mismatched company email domain with 403', async () => {
+      const mockClient = {
+        query: jest.fn()
+          .mockResolvedValueOnce({ rows: [] }) // BEGIN
+          .mockResolvedValueOnce({ rows: [] }) // email exists check
+          .mockResolvedValueOnce({
+            rows: [{ id: 1, name: 'Sysco LABS', email_domains: ['syscolabs.com'] }],
+          }) // company lookup
+          .mockResolvedValueOnce({ rows: [] }), // ROLLBACK
+        release: jest.fn(),
+      };
+      jest.spyOn(pool, 'connect').mockResolvedValueOnce(mockClient as any);
+
+      const res = await request(app).post('/auth/register').send({
+        email: 'outsider@gmail.com',
+        password: 'Password123!',
+        fullName: 'Outside User',
+        companyId: 1,
+      });
+
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('CORPORATE_DOMAIN_MISMATCH');
+      expect(mockClient.release).toHaveBeenCalled();
+    });
+
+    test('POST /auth/refresh revokes all tokens when a revoked token is reused', async () => {
+      const refreshToken = jwt.sign(
+        { sub: '5', jti: 'reused-raw-token' },
+        process.env.JWT_REFRESH_SECRET || 'dev-only-refresh-secret-not-for-production',
+        { expiresIn: '7d' }
+      );
+      const mockClient = {
+        query: jest.fn()
+          .mockResolvedValueOnce({ rows: [] }) // BEGIN
+          .mockResolvedValueOnce({
+            rows: [{
+              id: 10,
+              user_id: 5,
+              expires_at: new Date(Date.now() + 600000).toISOString(),
+              revoked: true,
+              email: 'emp@syscolabs.com',
+              full_name: 'Emp',
+              role: 'employee',
+              company_id: 1,
+              corporate_verified: true,
+            }],
+          }) // SELECT FOR UPDATE
+          .mockResolvedValueOnce({ rows: [] }) // revoke all sessions
+          .mockResolvedValueOnce({ rows: [] }), // COMMIT
+        release: jest.fn(),
+      };
+      jest.spyOn(pool, 'connect').mockResolvedValueOnce(mockClient as any);
+
+      const res = await request(app).post('/auth/refresh').send({ refreshToken });
+      expect(res.status).toBe(401);
+      expect(res.body.error.code).toBe('TOKEN_REUSED');
+      expect(mockClient.release).toHaveBeenCalled();
+    });
+
+    test('PATCH /auth/me clears phone when phone is explicitly null', async () => {
+      const token = signJwtToken({
+        sub: '5',
+        userId: 5,
+        email: 'emp1@syscolabs.com',
+        role: 'employee',
+        companyId: 1,
+        corporateVerified: true,
+        verified: true,
+      });
+
+      const querySpy = jest.spyOn(pool, 'query')
+        .mockResolvedValueOnce({ rows: [] } as any)
+        .mockResolvedValueOnce({
+          rows: [{ id: 5, email: 'emp1@syscolabs.com', full_name: 'Emp One', phone: null }],
+        } as any);
+
+      const res = await request(app)
+        .patch('/auth/me')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ phone: null });
+
+      expect(res.status).toBe(200);
+      expect(res.body.user.phone).toBeNull();
+      expect(querySpy.mock.calls[0][1]).toEqual([null, true, null, null, 5]);
+    });
+
+    test('PATCH /auth/me rejects oversized preferences payload over 16KB', async () => {
+      const token = signJwtToken({
+        sub: '5',
+        userId: 5,
+        email: 'emp1@syscolabs.com',
+        role: 'employee',
+        companyId: 1,
+        corporateVerified: true,
+        verified: true,
+      });
+
+      const res = await request(app)
+        .patch('/auth/me')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ preferences: { blob: 'x'.repeat(17000) } });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('VALIDATION_ERROR');
+    });
+  });
 });

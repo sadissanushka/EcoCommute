@@ -4,13 +4,22 @@ import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import { z } from 'zod';
 import { pool } from '../db/pool';
-import { requireAuth, JwtUserPayload } from '../middleware/auth';
+import { requireAuth, JwtUserPayload, JWT_SECRET } from '../middleware/auth';
 
 export const authRouter = Router();
 
-const JWT_SECRET = process.env.JWT_SECRET || 'super-secret-jwt-key-for-dev-change-in-prod-2026!';
+function resolveRefreshSecret(): string {
+  if (process.env.JWT_REFRESH_SECRET && process.env.JWT_REFRESH_SECRET.trim().length > 0) {
+    return process.env.JWT_REFRESH_SECRET;
+  }
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('FATAL: JWT_REFRESH_SECRET environment variable must be configured in production');
+  }
+  return 'dev-only-refresh-secret-not-for-production';
+}
+
 const JWT_EXPIRES_IN = (process.env.JWT_EXPIRES_IN || '15m') as any;
-const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || 'super-secret-refresh-key-for-dev-2026!';
+const JWT_REFRESH_SECRET = resolveRefreshSecret();
 const JWT_REFRESH_EXPIRES_IN = (process.env.JWT_REFRESH_EXPIRES_IN || '7d') as any;
 
 const registerSchema = z.object({
@@ -104,10 +113,14 @@ authRouter.post('/register', async (req: Request, res: Response) => {
       return;
     }
 
-    // Validate company if companyId provided, or resolve from domain
+    // Validate company and verify email domain ownership if companyId provided, or resolve from domain
+    const emailDomain = email.split('@')[1]?.toLowerCase() || '';
     let resolvedCompanyId = companyId || null;
     if (resolvedCompanyId) {
-      const compCheck = await client.query('SELECT id, name FROM core.companies WHERE id = $1', [resolvedCompanyId]);
+      const compCheck = await client.query(
+        'SELECT id, name, email_domains FROM core.companies WHERE id = $1',
+        [resolvedCompanyId]
+      );
       if (compCheck.rows.length === 0) {
         await client.query('ROLLBACK');
         res.status(400).json({
@@ -119,10 +132,27 @@ authRouter.post('/register', async (req: Request, res: Response) => {
         });
         return;
       }
+      const allowedDomains: string[] = Array.isArray(compCheck.rows[0].email_domains)
+        ? compCheck.rows[0].email_domains.map((d: string) => String(d).toLowerCase())
+        : [];
+      if (allowedDomains.length > 0 && !allowedDomains.includes(emailDomain)) {
+        await client.query('ROLLBACK');
+        res.status(403).json({
+          error: {
+            code: 'CORPORATE_DOMAIN_MISMATCH',
+            message: 'Your email domain does not match the selected company',
+            details: {},
+          },
+        });
+        return;
+      }
     } else {
-      const emailDomain = email.split('@')[1];
       const compRes = await client.query(
-        'SELECT id FROM core.companies WHERE $1 = ANY(email_domains) LIMIT 1',
+        `SELECT id FROM core.companies
+         WHERE EXISTS (
+           SELECT 1 FROM UNNEST(email_domains) AS d WHERE LOWER(d) = $1
+         )
+         LIMIT 1`,
         [emailDomain]
       );
       if (compRes.rows.length > 0) {
@@ -246,22 +276,23 @@ authRouter.post('/login', async (req: Request, res: Response) => {
 
     const passwordMatch = await bcrypt.compare(password, user.password_hash);
     if (!passwordMatch) {
-      const failed = user.failed_attempts + 1;
-      let lockedUntil: Date | null = null;
-      if (failed >= 5) {
-        lockedUntil = new Date(Date.now() + 15 * 60 * 1000); // 15 min lock
-      }
-
       await pool.query(
-        'UPDATE auth.credentials SET failed_attempts = $1, locked_until = $2, updated_at = now() WHERE user_id = $3',
-        [failed, lockedUntil, user.id]
+        `UPDATE auth.credentials
+         SET failed_attempts = failed_attempts + 1,
+             locked_until = CASE
+               WHEN failed_attempts + 1 >= 5 THEN NOW() + INTERVAL '15 minutes'
+               ELSE locked_until
+             END,
+             updated_at = now()
+         WHERE user_id = $1`,
+        [user.id]
       );
 
       res.status(401).json({
         error: {
           code: 'INVALID_CREDENTIALS',
           message: 'Invalid email or password',
-          details: { attemptsRemaining: Math.max(0, 5 - failed) },
+          details: {},
         },
       });
       return;
@@ -305,7 +336,7 @@ authRouter.post('/login', async (req: Request, res: Response) => {
       error: {
         code: 'INTERNAL_ERROR',
         message: 'Login failed',
-        details: { error: err.message },
+        details: process.env.NODE_ENV === 'development' ? { error: err.message } : {},
       },
     });
   }
@@ -327,20 +358,38 @@ authRouter.post('/refresh', async (req: Request, res: Response) => {
 
   const { refreshToken } = parseResult.data;
 
+  let decoded: { sub: string; jti: string };
   try {
-    const decoded = jwt.verify(refreshToken, JWT_REFRESH_SECRET) as { sub: string; jti: string };
-    const hashed = hashToken(decoded.jti);
+    decoded = jwt.verify(refreshToken, JWT_REFRESH_SECRET) as { sub: string; jti: string };
+  } catch (err: any) {
+    res.status(401).json({
+      error: {
+        code: 'INVALID_REFRESH_TOKEN',
+        message: 'Failed to verify refresh token',
+        details: process.env.NODE_ENV === 'production' ? {} : { reason: err.message },
+      },
+    });
+    return;
+  }
 
-    const tokenRes = await pool.query(
+  const hashed = hashToken(decoded.jti);
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+
+    const tokenRes = await client.query(
       `SELECT r.id, r.user_id, r.expires_at, r.revoked,
               u.email, u.full_name, u.role, u.company_id, u.corporate_verified
        FROM auth.refresh_tokens r
        JOIN core.users u ON u.id = r.user_id
-       WHERE r.token_hash = $1`,
+       WHERE r.token_hash = $1
+       FOR UPDATE OF r`,
       [hashed]
     );
 
-    if (tokenRes.rows.length === 0 || tokenRes.rows[0].revoked || new Date(tokenRes.rows[0].expires_at) < new Date()) {
+    if (tokenRes.rows.length === 0) {
+      await client.query('ROLLBACK');
       res.status(401).json({
         error: {
           code: 'INVALID_REFRESH_TOKEN',
@@ -353,8 +402,34 @@ authRouter.post('/refresh', async (req: Request, res: Response) => {
 
     const row = tokenRes.rows[0];
 
-    // Revoke old refresh token (rotation)
-    await pool.query('UPDATE auth.refresh_tokens SET revoked = true WHERE id = $1', [row.id]);
+    if (row.revoked) {
+      // Refresh token reuse detected: revoke all active sessions for this user
+      await client.query('UPDATE auth.refresh_tokens SET revoked = true WHERE user_id = $1', [row.user_id]);
+      await client.query('COMMIT');
+      res.status(401).json({
+        error: {
+          code: 'TOKEN_REUSED',
+          message: 'Refresh token reuse detected; all sessions revoked',
+          details: {},
+        },
+      });
+      return;
+    }
+
+    if (new Date(row.expires_at) < new Date()) {
+      await client.query('ROLLBACK');
+      res.status(401).json({
+        error: {
+          code: 'INVALID_REFRESH_TOKEN',
+          message: 'Refresh token is expired, revoked, or invalid',
+          details: {},
+        },
+      });
+      return;
+    }
+
+    // Revoke old refresh token (atomic rotation)
+    await client.query('UPDATE auth.refresh_tokens SET revoked = true WHERE id = $1', [row.id]);
 
     // Issue new token pair
     const tokens = generateTokens({
@@ -368,10 +443,12 @@ authRouter.post('/refresh', async (req: Request, res: Response) => {
     const newHashed = hashToken(tokens.rawRefreshToken);
     const newExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
-    await pool.query(
+    await client.query(
       'INSERT INTO auth.refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)',
       [row.user_id, newHashed, newExpiresAt]
     );
+
+    await client.query('COMMIT');
 
     res.status(200).json({
       tokens: {
@@ -382,13 +459,17 @@ authRouter.post('/refresh', async (req: Request, res: Response) => {
       },
     });
   } catch (err: any) {
-    res.status(401).json({
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('Refresh token error:', err);
+    res.status(500).json({
       error: {
-        code: 'INVALID_REFRESH_TOKEN',
-        message: 'Failed to verify refresh token',
-        details: { reason: err.message },
+        code: 'INTERNAL_ERROR',
+        message: 'Failed to refresh session',
+        details: process.env.NODE_ENV === 'development' ? { error: err.message } : {},
       },
     });
+  } finally {
+    client.release();
   }
 });
 
@@ -437,7 +518,7 @@ authRouter.get('/me', requireAuth, async (req: Request, res: Response) => {
       error: {
         code: 'INTERNAL_ERROR',
         message: 'Failed to fetch user profile',
-        details: { error: err.message },
+        details: process.env.NODE_ENV === 'development' ? { error: err.message } : {},
       },
     });
   }
@@ -446,7 +527,13 @@ authRouter.get('/me', requireAuth, async (req: Request, res: Response) => {
 const updateMeSchema = z.object({
   fullName: z.string().min(2).max(120).optional(),
   phone: z.string().max(40).nullable().optional(),
-  preferences: z.record(z.any()).optional(),
+  preferences: z
+    .record(z.any())
+    .refine(
+      (val) => Buffer.byteLength(JSON.stringify(val), 'utf8') <= 16384,
+      'Preferences payload must not exceed 16KB'
+    )
+    .optional(),
 });
 
 // PATCH /auth/me - Update authenticated user's profile and preferences
@@ -464,21 +551,23 @@ authRouter.patch('/me', requireAuth, async (req: Request, res: Response) => {
   }
 
   const { fullName, phone, preferences } = parseResult.data;
+  const hasPhoneUpdate = phone !== undefined;
 
   try {
     await pool.query(
       `UPDATE core.users
        SET full_name = COALESCE($1, full_name),
-           phone = COALESCE($2, phone),
+           phone = CASE WHEN $2::boolean THEN $3 ELSE phone END,
            preferences_json = CASE
-             WHEN $3::jsonb IS NOT NULL THEN COALESCE(preferences_json, '{}'::jsonb) || $3::jsonb
+             WHEN $4::jsonb IS NOT NULL THEN COALESCE(preferences_json, '{}'::jsonb) || $4::jsonb
              ELSE preferences_json
            END,
            updated_at = NOW()
-       WHERE id = $4`,
+       WHERE id = $5`,
       [
         fullName ?? null,
-        phone !== undefined ? phone : null,
+        hasPhoneUpdate,
+        phone ?? null,
         preferences ? JSON.stringify(preferences) : null,
         req.user!.userId,
       ]
@@ -499,7 +588,7 @@ authRouter.patch('/me', requireAuth, async (req: Request, res: Response) => {
       error: {
         code: 'INTERNAL_ERROR',
         message: 'Failed to update user profile',
-        details: { error: err.message },
+        details: process.env.NODE_ENV === 'development' ? { error: err.message } : {},
       },
     });
   }

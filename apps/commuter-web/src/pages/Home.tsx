@@ -49,7 +49,7 @@ export const Home: React.FC<HomeProps> = ({
           setCo2SavedKg(walletData.co2SavedKg ?? 0);
         }
 
-        let resolvedTripId = 1;
+        let resolvedTripId: number | null = null;
         if (bookings && bookings.length > 0) {
           const active = bookings.find(
             (b) => b.status === 'confirmed' || b.status === 'boarded'
@@ -65,9 +65,11 @@ export const Home: React.FC<HomeProps> = ({
           setNextScheduledTrip(trips[0]);
         }
 
-        const coords = await safetyApi.getCorridor(resolvedTripId).catch(() => []);
-        if (isMounted && Array.isArray(coords) && coords.length > 0) {
-          setCorridorPath(coords);
+        if (resolvedTripId !== null) {
+          const coords = await safetyApi.getCorridor(resolvedTripId).catch(() => []);
+          if (isMounted && Array.isArray(coords) && coords.length > 0) {
+            setCorridorPath(coords);
+          }
         }
       } finally {
         if (isMounted) setLoading(false);
@@ -83,19 +85,19 @@ export const Home: React.FC<HomeProps> = ({
 
   // Format trip departure date/time for display
   const formatDeparture = (dateStr?: string) => {
-    if (!dateStr) return 'Today, 5:30 PM';
+    if (!dateStr) return 'No scheduled departure';
     try {
       const d = new Date(dateStr);
       return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' (' + d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ')';
     } catch {
-      return 'Today, 5:30 PM';
+      return 'Schedule unavailable';
     }
   };
 
-  const targetTripId = upcomingBooking?.tripId || nextScheduledTrip?.id || 1;
-  const originDisplay = upcomingBooking?.originName || nextScheduledTrip?.originName || 'Kaduwela Interchange';
-  const destDisplay = upcomingBooking?.destinationName || nextScheduledTrip?.destinationName || 'Colombo Fort CBD';
-  const routeNameDisplay = upcomingBooking?.routeName || nextScheduledTrip?.routeName || 'Kaduwela Express (Line 14-B)';
+  const targetTripId = upcomingBooking?.tripId || nextScheduledTrip?.id || 0;
+  const originDisplay = upcomingBooking?.originName || nextScheduledTrip?.originName || 'Select route';
+  const destDisplay = upcomingBooking?.destinationName || nextScheduledTrip?.destinationName || 'Available shuttles';
+  const routeNameDisplay = upcomingBooking?.routeName || nextScheduledTrip?.routeName || 'No active trip selected';
 
   return (
     <div className="flex flex-col w-full max-w-md mx-auto px-4 pb-24 gap-4 font-sans">
@@ -225,8 +227,8 @@ export const Home: React.FC<HomeProps> = ({
         </div>
       </section>
 
-      {/* Driver Mode Banner */}
-      {onNavigateToDriver && (
+      {/* Driver Mode Banner (Restricted to Driver & Admin roles) */}
+      {onNavigateToDriver && (user?.role === 'driver' || user?.role === 'admin') && (
         <div
           onClick={onNavigateToDriver}
           className="bg-surface-container-lowest border border-surface-container-high/60 p-3.5 rounded-xl flex items-center justify-between shadow-sm cursor-pointer hover:bg-surface-container-low transition-all active:scale-[0.99] group"

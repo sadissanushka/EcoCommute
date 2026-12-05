@@ -11,7 +11,7 @@ interface ScanPassengerPassProps {
 export const ScanPassengerPass: React.FC<ScanPassengerPassProps> = ({
   onBack,
   onNavigateToNavigation,
-  tripId = 1,
+  tripId,
 }) => {
   const [torchOn, setTorchOn] = useState<boolean>(false);
   const [boardedCount, setBoardedCount] = useState<number>(0);
@@ -29,13 +29,17 @@ export const ScanPassengerPass: React.FC<ScanPassengerPassProps> = ({
   const isScanningRef = useRef<boolean>(false);
 
   const loadManifest = async () => {
+    if (!tripId) {
+      setLoading(false);
+      return;
+    }
     try {
       setLoading(true);
       const list = await bookingApi.getTripManifest(tripId);
       setPassengers(list);
       setBoardedCount(list.filter((p) => p.status === 'Boarded').length);
-    } catch (err) {
-      console.warn('Failed to load trip manifest:', err);
+    } catch (err: any) {
+      setLastScanMessage({ text: err?.message || 'Failed to load trip manifest.', success: false });
     } finally {
       setLoading(false);
     }
@@ -103,7 +107,7 @@ export const ScanPassengerPass: React.FC<ScanPassengerPassProps> = ({
         await (track as any).applyConstraints({ advanced: [{ torch: nextState }] });
         setTorchOn(nextState);
       } else {
-        alert('Hardware torch is not supported on this camera track.');
+        setLastScanMessage({ text: 'Hardware torch is not supported on this camera track.', success: false });
       }
     } catch (err) {
       console.warn('Failed to toggle torch:', err);
@@ -112,23 +116,30 @@ export const ScanPassengerPass: React.FC<ScanPassengerPassProps> = ({
 
   // Handle scanned token from camera or image file
   const handleScannedValue = async (rawCode: string) => {
-    if (!rawCode || isScanningRef.current) return;
+    if (!tripId || !rawCode || isScanningRef.current) return;
     isScanningRef.current = true;
 
     try {
       let candidateCode = rawCode.trim();
+      let candidateBookingId: number | undefined;
 
-      // Check if rawCode is JSON
+      // Check if rawCode is JSON QR payload ({ bookingId, tripId, passCode })
       if (candidateCode.startsWith('{') && candidateCode.endsWith('}')) {
         try {
           const parsed = JSON.parse(candidateCode);
-          candidateCode = parsed.passCode || parsed.otp || parsed.token || candidateCode;
+          if (parsed.bookingId !== undefined) {
+            candidateBookingId = Number(parsed.bookingId);
+          }
+          candidateCode = String(parsed.passCode || parsed.otp || parsed.token || candidateCode);
         } catch {
           // keep as is
         }
       }
 
-      const res = await bookingApi.boardPassenger(tripId, { passCode: candidateCode });
+      const res = await bookingApi.boardPassenger(tripId, {
+        bookingId: candidateBookingId,
+        passCode: candidateCode,
+      });
       if (res.success) {
         setPassengers((prev) =>
           prev.map((p) => (p.bookingId === res.bookingId ? { ...p, status: 'Boarded' as const } : p))
@@ -203,7 +214,10 @@ export const ScanPassengerPass: React.FC<ScanPassengerPassProps> = ({
     if (!file) return;
 
     if (!('BarcodeDetector' in window)) {
-      alert('BarcodeDetector API is not available on this browser. Please enter the 6-digit passcode manually.');
+      setLastScanMessage({
+        text: 'BarcodeDetector API is not available on this browser. Please enter the 6-digit pass code manually.',
+        success: false,
+      });
       return;
     }
 
@@ -227,7 +241,7 @@ export const ScanPassengerPass: React.FC<ScanPassengerPassProps> = ({
   const progressPct = totalRiders > 0 ? Math.round((boardedCount / totalRiders) * 100) : 0;
 
   const handleVerifyOtp = async () => {
-    if (!otpCode.trim()) return;
+    if (!tripId || !otpCode.trim()) return;
     try {
       const res = await bookingApi.boardPassenger(tripId, { passCode: otpCode.trim() });
       if (res.success) {
@@ -243,11 +257,15 @@ export const ScanPassengerPass: React.FC<ScanPassengerPassProps> = ({
         });
       }
     } catch (err: any) {
-      alert(err.message || 'Invalid Passcode. Please check passenger digital pass OTP.');
+      setLastScanMessage({
+        text: err.message || 'Invalid or expired pass code.',
+        success: false,
+      });
     }
   };
 
   const handleBoardPassenger = async (p: ManifestPassenger) => {
+    if (!tripId) return;
     try {
       const res = await bookingApi.boardPassenger(tripId, { bookingId: p.bookingId });
       if (res.success) {
@@ -261,9 +279,28 @@ export const ScanPassengerPass: React.FC<ScanPassengerPassProps> = ({
         });
       }
     } catch (err: any) {
-      alert(err.message || 'Check-in failed');
+      setLastScanMessage({ text: err.message || 'Check-in failed', success: false });
     }
   };
+
+  if (!tripId) {
+    return (
+      <div className="max-w-md mx-auto px-4 pb-24 pt-6 font-sans text-slate-900">
+        <div className="bg-white border border-slate-200 rounded-2xl p-6 text-center space-y-3">
+          <span className="material-symbols-outlined text-[32px] text-slate-400">qr_code_scanner</span>
+          <h2 className="text-sm font-bold">No Trip Selected</h2>
+          <p className="text-xs text-slate-600">Select an assigned trip from Driver Dashboard before scanning passenger passes.</p>
+          <button
+            type="button"
+            onClick={onBack}
+            className="px-4 py-2 rounded-xl bg-green-700 text-white text-xs font-bold cursor-pointer"
+          >
+            Back to Driver Dashboard
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col relative w-full min-h-[calc(100vh-64px)] bg-surface font-sans max-w-md mx-auto pb-24">
@@ -400,7 +437,7 @@ export const ScanPassengerPass: React.FC<ScanPassengerPassProps> = ({
             <span className="absolute bottom-0 right-0 w-6 h-6 border-b-4 border-r-4 border-primary-fixed rounded-br-lg" />
 
             {cameraActive && (
-              <div className="w-full h-0.5 bg-primary-fixed/80 shadow-[0_0_8px_rgba(21,128,61,0.8)] animate-pulse" />
+              <div className="w-full h-0.5 bg-green-600" />
             )}
           </div>
 
@@ -408,7 +445,7 @@ export const ScanPassengerPass: React.FC<ScanPassengerPassProps> = ({
           <div className="relative z-10 flex items-center justify-center pb-1">
             <div className="bg-black/60 backdrop-blur-md px-3 py-1 rounded-full flex items-center gap-1.5 shadow-sm text-xs text-white">
               <span
-                className={`w-2 h-2 rounded-full ${cameraActive ? 'bg-primary-fixed animate-ping' : 'bg-outline'}`}
+                className={`w-2 h-2 rounded-full ${cameraActive ? 'bg-green-500' : 'bg-slate-400'}`}
               />
               <span>{cameraActive ? 'Detecting QR codes in live stream' : 'Camera off'}</span>
             </div>

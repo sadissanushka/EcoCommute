@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS core.users (
   gender TEXT,
   phone TEXT,
   corporate_verified BOOLEAN NOT NULL DEFAULT false,
+  preferences_json JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ DEFAULT now(),
   updated_at TIMESTAMPTZ DEFAULT now()
 );
@@ -175,7 +176,8 @@ CREATE TABLE IF NOT EXISTS booking.bookings (
   user_id BIGINT NOT NULL REFERENCES core.users(id) ON DELETE RESTRICT,
   party_size INT NOT NULL DEFAULT 1,
   status TEXT NOT NULL DEFAULT 'confirmed'
-    CHECK (status IN ('held', 'confirmed', 'cancelled', 'waitlisted', 'no_show')),
+    CHECK (status IN ('held', 'confirmed', 'boarded', 'completed', 'cancelled', 'waitlisted', 'no_show')),
+  boarded_at TIMESTAMPTZ,
   idempotency_key UUID,
   created_at TIMESTAMPTZ DEFAULT now(),
   updated_at TIMESTAMPTZ DEFAULT now(),

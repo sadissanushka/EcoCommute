@@ -17,6 +17,11 @@ export const MyBookings: React.FC<MyBookingsProps> = ({ user, onBack, onNavigate
   const [cancellingWaitlistTripId, setCancellingWaitlistTripId] = useState<number | null>(null);
   const [removingId, setRemovingId] = useState<number | null>(null);
   const [removeTargetId, setRemoveTargetId] = useState<number | null>(null);
+  const [confirmAction, setConfirmAction] = useState<
+    | { type: 'cancel-booking'; booking: MyBooking }
+    | { type: 'leave-waitlist'; tripId: number }
+    | null
+  >(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const loadData = async () => {
@@ -41,34 +46,39 @@ export const MyBookings: React.FC<MyBookingsProps> = ({ user, onBack, onNavigate
     loadData();
   }, []);
 
-  const handleCancelBooking = async (booking: MyBooking) => {
-    const confirmed = window.confirm(
-      `Are you sure you want to cancel booking #${booking.id}? If waitlisted riders are waiting, they will be automatically promoted.`
-    );
-
-    if (!confirmed) return;
-
-    setCancellingId(booking.id);
-    setError(null);
-    setNotice(null);
-
-    try {
-      await bookingApi.cancelBooking(booking.id);
-      setNotice(
-        `Booking #${booking.id} was successfully cancelled. Seats have been released and any eligible waitlisted riders have been promoted.`
-      );
-      await loadData();
-    } catch (err: any) {
-      setError(err.message || 'Unable to cancel this booking.');
-    } finally {
-      setCancellingId(null);
-    }
+  const handleCancelBooking = (booking: MyBooking) => {
+    setConfirmAction({ type: 'cancel-booking', booking });
   };
 
-  const handleLeaveWaitlist = async (tripId: number) => {
-    const confirmed = window.confirm('Are you sure you want to withdraw from this waitlist?');
-    if (!confirmed) return;
+  const handleLeaveWaitlist = (tripId: number) => {
+    setConfirmAction({ type: 'leave-waitlist', tripId });
+  };
 
+  const executeConfirmAction = async () => {
+    if (!confirmAction) return;
+    if (confirmAction.type === 'cancel-booking') {
+      const { booking } = confirmAction;
+      setConfirmAction(null);
+      setCancellingId(booking.id);
+      setError(null);
+      setNotice(null);
+
+      try {
+        await bookingApi.cancelBooking(booking.id);
+        setNotice(
+          `Booking #${booking.id} was successfully cancelled. Seats have been released and any eligible waitlisted riders have been promoted.`
+        );
+        await loadData();
+      } catch (err: any) {
+        setError(err.message || 'Unable to cancel this booking.');
+      } finally {
+        setCancellingId(null);
+      }
+      return;
+    }
+
+    const { tripId } = confirmAction;
+    setConfirmAction(null);
     setCancellingWaitlistTripId(tripId);
     setError(null);
     setNotice(null);
@@ -368,6 +378,38 @@ export const MyBookings: React.FC<MyBookingsProps> = ({ user, onBack, onNavigate
               })}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Confirmation Dialog for Cancelling Booking or Leaving Waitlist */}
+      {confirmAction !== null && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl p-5 max-w-sm w-full border border-slate-200 flex flex-col gap-3">
+            <h3 className="text-base font-bold text-slate-900">
+              {confirmAction.type === 'cancel-booking' ? 'Cancel Shuttle Reservation' : 'Withdraw from Waitlist'}
+            </h3>
+            <p className="text-xs text-slate-600">
+              {confirmAction.type === 'cancel-booking'
+                ? `Cancel booking #${confirmAction.booking.id}? Released seats will automatically promote eligible waitlisted riders.`
+                : 'Are you sure you want to withdraw from this trip waitlist?'}
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmAction(null)}
+                className="px-3 py-1.5 rounded-xl bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+              >
+                Keep
+              </button>
+              <button
+                type="button"
+                onClick={executeConfirmAction}
+                className="px-3 py-1.5 rounded-xl bg-red-600 text-white text-xs font-bold cursor-pointer"
+              >
+                Confirm
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

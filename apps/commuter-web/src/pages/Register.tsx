@@ -100,7 +100,7 @@ export const Register: React.FC<RegisterProps> = ({ onSuccess, onGoToLogin }) =>
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 text-emerald-800">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 shrink-0"></span>
               <span className="text-[11px] font-semibold tracking-wider uppercase">
-                Step 1 of 4 · Create Account
+                Step 1 of 2 · Corporate Registration
               </span>
             </div>
           </div>

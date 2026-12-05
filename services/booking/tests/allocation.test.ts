@@ -150,4 +150,19 @@ describe('M2-04: Intelligent Seat Allocation Service Tests', () => {
     expect(() => findOptimalSeatAllocation(allSeats, allSeats, layout, 0)).toThrow('Party size must be between 1 and 6');
     expect(() => findOptimalSeatAllocation(allSeats, allSeats, layout, 7)).toThrow('Party size must be between 1 and 6');
   });
+
+  test('Enforces requireAccessible in fallback mode and throws ACCESSIBLE_SEAT_UNAVAILABLE when none free', () => {
+    const allSeats = createSeats();
+    // Accessible seat 1A is free with non-adjacent 2C (fallback needed for party of 2)
+    const availableWithAccessible = allSeats.filter((s) => ['1A', '2C'].includes(s.seat_label));
+    const res = findOptimalSeatAllocation(allSeats, availableWithAccessible, layout, 2, undefined, true);
+    expect(res.allocationType).toBe('fallback');
+    expect(res.seats.some((s) => s.is_accessible)).toBe(true);
+
+    // No accessible seat available
+    const availableWithoutAccessible = allSeats.filter((s) => ['1C', '2C'].includes(s.seat_label));
+    expect(() =>
+      findOptimalSeatAllocation(allSeats, availableWithoutAccessible, layout, 2, undefined, true)
+    ).toThrow(SeatAllocationError);
+  });
 });
