@@ -17,7 +17,12 @@ const PORT = process.env.PORT || 8083;
 
 // Security & Parsing Middleware
 app.use(helmet());
-app.use(cors({ origin: process.env.CORS_ORIGIN || '*' }));
+const rawCorsOrigin = process.env.CORS_ORIGIN;
+const corsOrigin =
+  !rawCorsOrigin || rawCorsOrigin === '*'
+    ? '*'
+    : rawCorsOrigin.split(',').map((o) => o.trim()).filter(Boolean);
+app.use(cors({ origin: corsOrigin }));
 app.use(express.json());
 
 // Request logging & request-id tracking
