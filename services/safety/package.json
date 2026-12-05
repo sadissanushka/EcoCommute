@@ -8,7 +8,9 @@
     "start": "node dist/index.js",
     "dev": "tsx watch src/index.ts",
     "test": "jest",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test:db:up": "tsx scripts/prepare-test-db.ts",
+    "test:db:down": "docker compose -f ../../docker-compose.test.yml down"
   },
   "dependencies": {
     "cors": "^2.8.5",

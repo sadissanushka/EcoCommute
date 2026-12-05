@@ -1,0 +1,29 @@
+# Disposable PostGIS for running service integration tests from the host.
+#
+# A separate Compose project (not an override of docker-compose.yml) so that:
+#  - it never touches the dev `postgis` service, its data volume, or how containers reach it
+#    (postgis:5432 on the internal network);
+#  - it listens on host port 5433, clear of any Postgres already installed on the machine
+#    (a local Postgres on 5432 silently captures localhost connections).
+# Data lives in tmpfs: `down` + `up` always gives a clean database.
+#
+# Prepare it with:  cd services/safety && npm run test:db:up
+name: ecocommute-test
+
+services:
+  postgis-test:
+    image: postgis/postgis:16-3.4
+    container_name: ecocommute_postgis_test
+    environment:
+      POSTGRES_DB: corporate_shuttle
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5433:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d corporate_shuttle -h 127.0.0.1"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
