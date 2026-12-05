@@ -11,7 +11,12 @@ const app = express();
 const PORT = process.env.PORT || 3001;
 
 app.use(helmet());
-app.use(cors({ origin: process.env.CORS_ORIGIN || '*' }));
+const rawCorsOrigin = process.env.CORS_ORIGIN;
+const corsOrigin =
+  !rawCorsOrigin || rawCorsOrigin === '*'
+    ? '*'
+    : rawCorsOrigin.split(',').map((o) => o.trim()).filter(Boolean);
+app.use(cors({ origin: corsOrigin }));
 app.use(express.json());
 
 // Health check endpoint
