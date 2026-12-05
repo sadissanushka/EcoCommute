@@ -100,6 +100,8 @@ carbonRouter.get('/prices', async (_req: Request, res: Response) => {
       data: [
         { fuelCode: 'PETROL_92', priceMinorPerLitre: 33200, price_minor_per_litre: 33200, priceLkrPerLitre: 332.0, source: 'CPC 2026' },
         { fuelCode: 'AUTO_DIESEL', priceMinorPerLitre: 30700, price_minor_per_litre: 30700, priceLkrPerLitre: 307.0, source: 'CPC 2026' },
+        { fuelCode: 'HYBRID', priceMinorPerLitre: 33200, price_minor_per_litre: 33200, priceLkrPerLitre: 332.0, source: 'CPC 2026' },
+        { fuelCode: 'ELECTRIC', priceMinorPerLitre: 8000, price_minor_per_litre: 8000, priceLkrPerLitre: 80.0, source: 'CEB Commercial Tier' },
       ],
     });
   }
@@ -128,7 +130,7 @@ carbonRouter.post('/calculate', (req: Request, res: Response) => {
     res.status(500).json({
       error: {
         code: 'CALCULATION_ERROR',
-        message: err.message || 'Error occurred during carbon calculation',
+        message: process.env.NODE_ENV === 'production' ? 'Error occurred during carbon calculation' : (err.message || 'Error occurred during carbon calculation'),
         details: {},
       },
     });
@@ -176,7 +178,7 @@ carbonRouter.post('/avoided', (req: Request, res: Response) => {
     res.status(500).json({
       error: {
         code: 'CALCULATION_ERROR',
-        message: err.message || 'Error occurred calculating avoided emissions',
+        message: process.env.NODE_ENV === 'production' ? 'Error occurred calculating avoided emissions' : (err.message || 'Error occurred calculating avoided emissions'),
         details: {},
       },
     });

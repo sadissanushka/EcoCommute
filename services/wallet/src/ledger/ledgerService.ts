@@ -9,7 +9,7 @@
  */
 
 import { Pool, PoolClient } from 'pg';
-import { v4 as uuidv4 } from 'uuid';
+import crypto from 'crypto';
 import { pool } from '../db/pool';
 
 export interface WalletAccount {
@@ -108,8 +108,9 @@ export class LedgerService {
   /**
    * Reads derived balance from calculated view wallet.account_balances
    */
-  async getBalance(accountId: number): Promise<AccountBalance> {
-    const res = await this.dbPool.query(
+  async getBalance(accountId: number, client?: PoolClient): Promise<AccountBalance> {
+    const runner = client || this.dbPool;
+    const res = await runner.query(
       `SELECT 
          account_id AS "accountId",
          owner_type AS "ownerType",
@@ -142,6 +143,27 @@ export class LedgerService {
   }
 
   /**
+   * Computes actual CO2 emissions avoided (kg) from persisted bookings/trips for a user
+   * against single-occupancy vehicle baseline (0.171 kg CO2/km).
+   */
+  async getUserCo2SavedKg(userId: number): Promise<number> {
+    try {
+      const res = await this.dbPool.query(
+        `SELECT COALESCE(SUM(sr.distance_m), 0) AS total_distance_m
+         FROM booking.bookings b
+         JOIN booking.shuttle_trips st ON st.id = b.trip_id
+         JOIN booking.shuttle_routes sr ON sr.id = st.route_id
+         WHERE b.user_id = $1 AND b.status IN ('confirmed', 'boarded', 'completed')`,
+        [userId]
+      );
+      const distanceKm = Number(res.rows[0]?.total_distance_m || 0) / 1000;
+      return Number((distanceKm * 0.171).toFixed(2));
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
    * Reads derived balance by owner type and owner id
    */
   async getBalanceByOwner(
@@ -153,22 +175,11 @@ export class LedgerService {
     return this.getBalance(account.id);
   }
 
-  /**
-   * Posts an atomic, balanced, idempotent multi-legged double-entry transaction.
-   * Enforces:
-   * 1. sum(CREDITS) === sum(DEBITS)
-   * 2. Atomic commit (all legs inserted or none)
-   * 3. Idempotent deduplication via idempotency_key
-   */
-  async postTransaction(params: PostTransactionParams): Promise<{ txnId: string; entries: LedgerEntryRecord[] }> {
-    const { legs } = params;
-    const txnId = params.txnId || uuidv4();
-
+  private validateTransactionLegs(legs: LedgerLegInput[]): void {
     if (!legs || legs.length === 0) {
       throw new LedgerError('EMPTY_TRANSACTION', 'Transaction must contain at least two balancing legs');
     }
 
-    // 1. Double-entry arithmetic validation
     let totalCredits = 0;
     let totalDebits = 0;
 
@@ -181,7 +192,7 @@ export class LedgerService {
       } else if (leg.direction === 'DEBIT') {
         totalDebits += leg.amountMinor;
       } else {
-        throw new LedgerError('INVALID_DIRECTION', `Direction must be CREDIT or DEBIT`);
+        throw new LedgerError('INVALID_DIRECTION', 'Direction must be CREDIT or DEBIT');
       }
     }
 
@@ -191,70 +202,122 @@ export class LedgerService {
         `Transaction is not balanced: total credits (${totalCredits}) != total debits (${totalDebits})`
       );
     }
+  }
+
+  private async executeTransactionOnClient(
+    client: PoolClient,
+    params: { txnId: string; legs: LedgerLegInput[]; enforceNonNegativeAccountIds?: number[] }
+  ): Promise<{ txnId: string; entries: LedgerEntryRecord[] }> {
+    const { txnId, legs, enforceNonNegativeAccountIds } = params;
+
+    // 1. Check for existing idempotency keys
+    const keys = legs.map((l) => l.idempotencyKey);
+    const existing = await client.query(
+      `SELECT id, txn_id AS "txnId", account_id AS "accountId", trip_id AS "tripId",
+              user_id AS "userId", amount_minor AS "amountMinor", direction, reason,
+              idempotency_key AS "idempotencyKey", created_at AS "createdAt"
+       FROM wallet.ledger_entries
+       WHERE idempotency_key = ANY($1::text[])`,
+      [keys]
+    );
+
+    if (existing.rows.length > 0) {
+      return {
+        txnId: existing.rows[0].txnId,
+        entries: existing.rows.map((r: any) => ({
+          ...r,
+          amountMinor: parseInt(r.amountMinor, 10),
+        })),
+      };
+    }
+
+    // 2. Optional overdraft prevention for debited user accounts (locked in deterministic ID order)
+    if (enforceNonNegativeAccountIds && enforceNonNegativeAccountIds.length > 0) {
+      const sortedIds = Array.from(new Set(enforceNonNegativeAccountIds)).sort((a, b) => a - b);
+      await client.query(
+        'SELECT id FROM wallet.accounts WHERE id = ANY($1::bigint[]) ORDER BY id ASC FOR UPDATE',
+        [sortedIds]
+      );
+      const balRes = await client.query(
+        `SELECT account_id AS "accountId",
+                COALESCE(SUM(CASE WHEN direction = 'CREDIT' THEN amount_minor ELSE -amount_minor END), 0)::BIGINT AS "balanceMinor"
+         FROM wallet.ledger_entries
+         WHERE account_id = ANY($1::bigint[])
+         GROUP BY account_id`,
+        [sortedIds]
+      );
+      const balanceByAcc = new Map<number, number>();
+      for (const row of balRes.rows) {
+        balanceByAcc.set(Number(row.accountId), parseInt(row.balanceMinor, 10));
+      }
+      const debitsByAcc = new Map<number, number>();
+      for (const leg of legs) {
+        if (leg.direction === 'DEBIT' && sortedIds.includes(leg.accountId)) {
+          debitsByAcc.set(leg.accountId, (debitsByAcc.get(leg.accountId) || 0) + leg.amountMinor);
+        }
+      }
+      for (const [accId, reqDebit] of debitsByAcc.entries()) {
+        const current = balanceByAcc.get(accId) || 0;
+        if (current < reqDebit) {
+          throw new LedgerError(
+            'INSUFFICIENT_FUNDS',
+            `Account ${accId} has insufficient balance (${current} < ${reqDebit} minor units)`,
+            { accountId: accId, availableMinor: current, requiredMinor: reqDebit }
+          );
+        }
+      }
+    }
+
+    // 3. Insert each leg
+    const insertedEntries: LedgerEntryRecord[] = [];
+    for (const leg of legs) {
+      const insertRes = await client.query(
+        `INSERT INTO wallet.ledger_entries (
+           txn_id, account_id, trip_id, user_id, amount_minor, direction, reason, idempotency_key
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         RETURNING id, txn_id AS "txnId", account_id AS "accountId", trip_id AS "tripId",
+                   user_id AS "userId", amount_minor AS "amountMinor", direction, reason,
+                   idempotency_key AS "idempotencyKey", created_at AS "createdAt"`,
+        [
+          txnId,
+          leg.accountId,
+          leg.tripId || null,
+          leg.userId || null,
+          leg.amountMinor,
+          leg.direction,
+          leg.reason,
+          leg.idempotencyKey,
+        ]
+      );
+
+      const row = insertRes.rows[0];
+      insertedEntries.push({
+        ...row,
+        amountMinor: parseInt(row.amountMinor, 10),
+      });
+    }
+
+    return { txnId, entries: insertedEntries };
+  }
+
+  /**
+   * Posts an atomic, balanced, idempotent multi-legged double-entry transaction.
+   */
+  async postTransaction(params: PostTransactionParams): Promise<{ txnId: string; entries: LedgerEntryRecord[] }> {
+    const { legs } = params;
+    const txnId = params.txnId || crypto.randomUUID();
+    this.validateTransactionLegs(legs);
 
     const client = await this.dbPool.connect();
     try {
       await client.query('BEGIN');
-
-      // 2. Check for existing idempotency keys
-      const keys = legs.map((l) => l.idempotencyKey);
-      const existing = await client.query(
-        `SELECT id, txn_id AS "txnId", account_id AS "accountId", trip_id AS "tripId",
-                user_id AS "userId", amount_minor AS "amountMinor", direction, reason,
-                idempotency_key AS "idempotencyKey", created_at AS "createdAt"
-         FROM wallet.ledger_entries
-         WHERE idempotency_key = ANY($1::text[])`,
-        [keys]
-      );
-
-      if (existing.rows.length > 0) {
-        // Already posted; verify all legs exist or return existing
-        await client.query('COMMIT');
-        return {
-          txnId: existing.rows[0].txnId,
-          entries: existing.rows.map((r: any) => ({
-            ...r,
-            amountMinor: parseInt(r.amountMinor, 10),
-          })),
-        };
-      }
-
-      // 3. Insert each leg
-      const insertedEntries: LedgerEntryRecord[] = [];
-      for (const leg of legs) {
-        const insertRes = await client.query(
-          `INSERT INTO wallet.ledger_entries (
-             txn_id, account_id, trip_id, user_id, amount_minor, direction, reason, idempotency_key
-           )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-           RETURNING id, txn_id AS "txnId", account_id AS "accountId", trip_id AS "tripId",
-                     user_id AS "userId", amount_minor AS "amountMinor", direction, reason,
-                     idempotency_key AS "idempotencyKey", created_at AS "createdAt"`,
-          [
-            txnId,
-            leg.accountId,
-            leg.tripId || null,
-            leg.userId || null,
-            leg.amountMinor,
-            leg.direction,
-            leg.reason,
-            leg.idempotencyKey,
-          ]
-        );
-
-        const row = insertRes.rows[0];
-        insertedEntries.push({
-          ...row,
-          amountMinor: parseInt(row.amountMinor, 10),
-        });
-      }
-
+      const result = await this.executeTransactionOnClient(client, { txnId, legs });
       await client.query('COMMIT');
-      return { txnId, entries: insertedEntries };
+      return result;
     } catch (err: any) {
-      await client.query('ROLLBACK');
+      await client.query('ROLLBACK').catch(() => {});
       if (err.code === '23505') {
-        // Unique violation on idempotency_key
         throw new LedgerError('DUPLICATE_IDEMPOTENCY_KEY', 'Duplicate idempotency key detected concurrently');
       }
       throw err;
@@ -264,10 +327,7 @@ export class LedgerService {
   }
 
   /**
-   * Settles a shared carpool trip between driver and multiple passengers.
-   * Atomic operation:
-   * 1. DEBIT each passenger wallet
-   * 2. CREDIT driver wallet equal to the exact sum of passenger debits
+   * Settles a shared carpool trip between driver and multiple passengers on a single atomic PoolClient.
    */
   async settleTripSplit(params: {
     tripId: number;
@@ -278,21 +338,23 @@ export class LedgerService {
 
     const validSplits = passengerSplits.filter((s) => s.shareMinor > 0);
     if (validSplits.length === 0) {
-      return { txnId: uuidv4(), totalSettledMinor: 0, entries: [] };
+      return { txnId: crypto.randomUUID(), totalSettledMinor: 0, entries: [] };
     }
 
     const client = await this.dbPool.connect();
     try {
-      // 1. Get or create driver account
+      await client.query('BEGIN');
+
       const driverAccount = await this.getOrCreateAccount('user', driverUserId, 'LKR', client);
 
-      // 2. Build passenger DEBIT legs and calculate total credit
       const legs: LedgerLegInput[] = [];
+      const passengerAccountIds: number[] = [];
       let totalPassengerSumMinor = 0;
 
       for (const split of validSplits) {
         const passengerAccount = await this.getOrCreateAccount('user', split.userId, 'LKR', client);
         totalPassengerSumMinor += split.shareMinor;
+        passengerAccountIds.push(passengerAccount.id);
 
         legs.push({
           accountId: passengerAccount.id,
@@ -305,7 +367,6 @@ export class LedgerService {
         });
       }
 
-      // 3. Driver CREDIT leg
       legs.push({
         accountId: driverAccount.id,
         userId: driverUserId,
@@ -316,21 +377,33 @@ export class LedgerService {
         idempotencyKey: `trip:${tripId}:settle:driver:${driverUserId}`,
       });
 
-      const txnId = uuidv4();
-      const res = await this.postTransaction({ txnId, legs });
+      const txnId = crypto.randomUUID();
+      this.validateTransactionLegs(legs);
+      const res = await this.executeTransactionOnClient(client, {
+        txnId,
+        legs,
+        enforceNonNegativeAccountIds: passengerAccountIds,
+      });
 
+      await client.query('COMMIT');
       return {
         txnId: res.txnId,
         totalSettledMinor: totalPassengerSumMinor,
         entries: res.entries,
       };
+    } catch (err: any) {
+      await client.query('ROLLBACK').catch(() => {});
+      if (err.code === '23505') {
+        throw new LedgerError('DUPLICATE_IDEMPOTENCY_KEY', 'Duplicate idempotency key detected concurrently');
+      }
+      throw err;
     } finally {
       client.release();
     }
   }
 
   /**
-   * Top-up simulated employer subsidy or user balance.
+   * Top-up wallet balance atomically on a single PoolClient.
    */
   async topupWallet(params: {
     ownerType: 'user' | 'company';
@@ -347,12 +420,12 @@ export class LedgerService {
 
     const client = await this.dbPool.connect();
     try {
-      // System Treasury Account (source of funds)
+      await client.query('BEGIN');
+
       const systemAccount = await this.getOrCreateAccount('system', 1, 'LKR', client);
-      // Destination user/company account
       const destAccount = await this.getOrCreateAccount(ownerType, ownerId, 'LKR', client);
 
-      const txnId = uuidv4();
+      const txnId = crypto.randomUUID();
       const legs: LedgerLegInput[] = [
         {
           accountId: systemAccount.id,
@@ -371,10 +444,18 @@ export class LedgerService {
         },
       ];
 
-      await this.postTransaction({ txnId, legs });
-      const newBalance = await this.getBalance(destAccount.id);
+      this.validateTransactionLegs(legs);
+      const result = await this.executeTransactionOnClient(client, { txnId, legs });
+      const newBalance = await this.getBalance(destAccount.id, client);
 
-      return { txnId, newBalance };
+      await client.query('COMMIT');
+      return { txnId: result.txnId, newBalance };
+    } catch (err: any) {
+      await client.query('ROLLBACK').catch(() => {});
+      if (err.code === '23505') {
+        throw new LedgerError('DUPLICATE_IDEMPOTENCY_KEY', 'Duplicate idempotency key detected concurrently');
+      }
+      throw err;
     } finally {
       client.release();
     }

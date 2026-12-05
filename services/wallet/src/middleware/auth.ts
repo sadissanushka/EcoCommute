@@ -1,7 +1,17 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'super-secret-jwt-key-for-dev-change-in-prod-2026!';
+function resolveJwtSecret(): string {
+  if (process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length > 0) {
+    return process.env.JWT_SECRET;
+  }
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('FATAL: JWT_SECRET environment variable must be set in production');
+  }
+  return 'dev-only-jwt-secret-not-for-production';
+}
+
+export const JWT_SECRET = resolveJwtSecret();
 
 export interface AuthenticatedUser {
   userId: number;
@@ -35,8 +45,15 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
   const token = authHeader.split(' ')[1];
   try {
     const decoded = jwt.verify(token, JWT_SECRET) as any;
+    const resolvedUserId = Number(decoded.userId ?? decoded.sub);
+    if (!Number.isInteger(resolvedUserId) || resolvedUserId <= 0) {
+      res.status(401).json({
+        error: { code: 'INVALID_TOKEN', message: 'Token missing valid user identity', details: {} },
+      });
+      return;
+    }
     req.user = {
-      userId: decoded.userId || decoded.sub,
+      userId: resolvedUserId,
       email: decoded.email,
       role: decoded.role || 'employee',
       companyId: decoded.companyId,
@@ -47,7 +64,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
       error: {
         code: 'INVALID_TOKEN',
         message: 'Token verification failed or token expired',
-        details: { reason: err.message },
+        details: process.env.NODE_ENV === 'production' ? {} : { reason: err.message },
       },
     });
   }
