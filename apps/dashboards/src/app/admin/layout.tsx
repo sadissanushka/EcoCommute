@@ -6,5 +6,5 @@ export default function AdminLayout({
 }: {
   children: React.ReactNode;
 }) {
-  return <DashboardLayout>{children}</DashboardLayout>;
+  return <DashboardLayout allowedRoles={['admin']}>{children}</DashboardLayout>;
 }

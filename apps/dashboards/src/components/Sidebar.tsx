@@ -10,7 +10,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentPortal }) => {
     <aside className="w-64 bg-slate-900 border-r border-slate-800 flex flex-col shrink-0 min-h-screen">
       <div className="p-6 border-b border-slate-800">
         <Link href="/" className="flex items-center space-x-2">
-          <div className="w-8 h-8 rounded-lg bg-emerald-500 flex items-center justify-center font-bold text-slate-950">
+          <div className="w-8 h-8 rounded-lg bg-emerald-600 flex items-center justify-center font-bold text-white">
             EC
           </div>
           <span className="font-bold text-lg text-white tracking-tight">EcoCommute</span>
@@ -28,19 +28,28 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentPortal }) => {
             </div>
             <Link
               href="/admin"
-              className="flex items-center px-3 py-2 rounded-lg text-sm font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
+              className="flex items-center px-3 py-2 rounded-lg text-sm font-medium text-slate-200 hover:bg-slate-800"
             >
               Executive Summary
             </Link>
-            <div className="flex items-center px-3 py-2 rounded-lg text-sm font-medium text-slate-400 hover:text-white hover:bg-slate-800/60 cursor-pointer">
-              Department Split
-            </div>
-            <div className="flex items-center px-3 py-2 rounded-lg text-sm font-medium text-slate-400 hover:text-white hover:bg-slate-800/60 cursor-pointer">
-              Carbon Accounting (GRI 3)
-            </div>
-            <div className="flex items-center px-3 py-2 rounded-lg text-sm font-medium text-slate-400 hover:text-white hover:bg-slate-800/60 cursor-pointer">
-              Shuttle Fleet Utilization
-            </div>
+            <Link
+              href="/admin/carbon-esg"
+              className="flex items-center px-3 py-2 rounded-lg text-sm font-medium text-slate-400 hover:text-white hover:bg-slate-800/60"
+            >
+              Carbon Accounting
+            </Link>
+            <Link
+              href="/admin/fleet"
+              className="flex items-center px-3 py-2 rounded-lg text-sm font-medium text-slate-400 hover:text-white hover:bg-slate-800/60"
+            >
+              Shuttle Fleet
+            </Link>
+            <Link
+              href="/admin/trips-manifests"
+              className="flex items-center px-3 py-2 rounded-lg text-sm font-medium text-slate-400 hover:text-white hover:bg-slate-800/60"
+            >
+              Trips & Manifests
+            </Link>
           </>
         ) : (
           <>
@@ -49,16 +58,16 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentPortal }) => {
             </div>
             <Link
               href="/gov"
-              className="flex items-center px-3 py-2 rounded-lg text-sm font-medium bg-blue-500/10 text-blue-400 border border-blue-500/20"
+              className="flex items-center px-3 py-2 rounded-lg text-sm font-medium text-slate-200 hover:bg-slate-800"
             >
               Commute Flow Heatmap
             </Link>
-            <div className="flex items-center px-3 py-2 rounded-lg text-sm font-medium text-slate-400 hover:text-white hover:bg-slate-800/60 cursor-pointer">
-              Privacy Budget Ledger
-            </div>
-            <div className="flex items-center px-3 py-2 rounded-lg text-sm font-medium text-slate-400 hover:text-white hover:bg-slate-800/60 cursor-pointer">
-              Zone Congestion Trends
-            </div>
+            <Link
+              href="/gov/analytics"
+              className="flex items-center px-3 py-2 rounded-lg text-sm font-medium text-slate-400 hover:text-white hover:bg-slate-800/60"
+            >
+              Zone Analytics
+            </Link>
           </>
         )}
       </nav>

@@ -9,6 +9,63 @@ export const analyticsRouter = Router();
 analyticsRouter.use(requireAuth);
 analyticsRouter.use(requireRole(['admin']));
 
+function resolveAdminCompanyId(req: Request, res: Response): number | null {
+  const companyId = req.user?.companyId;
+  if (!companyId || !Number.isInteger(Number(companyId)) || Number(companyId) <= 0) {
+    res.status(403).json({
+      error: {
+        code: 'MISSING_TENANT_CONTEXT',
+        message: 'Company context is required for corporate analytics queries',
+        details: {},
+      },
+    });
+    return null;
+  }
+  return Number(companyId);
+}
+
+function parseDateRange(
+  req: Request,
+  res: Response
+): { fromDate: string; toDate: string } | null {
+  const today = new Date().toISOString().slice(0, 10);
+  const fromDate = (req.query.from as string) || '2026-01-01';
+  const toDate = (req.query.to as string) || today;
+
+  const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
+  if (!isoDateRe.test(fromDate) || !isoDateRe.test(toDate)) {
+    res.status(400).json({
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'Date parameters from and to must use YYYY-MM-DD format',
+        details: { from: fromDate, to: toDate },
+      },
+    });
+    return null;
+  }
+
+  const dFrom = new Date(`${fromDate}T00:00:00Z`);
+  const dTo = new Date(`${toDate}T00:00:00Z`);
+  if (isNaN(dFrom.getTime()) || isNaN(dTo.getTime()) || dFrom > dTo) {
+    res.status(400).json({
+      error: {
+        code: 'INVALID_DATE_RANGE',
+        message: 'Start date (from) must be a valid date on or before end date (to)',
+        details: { from: fromDate, to: toDate },
+      },
+    });
+    return null;
+  }
+
+  return { fromDate, toDate };
+}
+
+function safeCsvCell(value: any): string {
+  const raw = String(value ?? '');
+  const escaped = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return JSON.stringify(escaped);
+}
+
 /**
  * GET /analytics/summary
  * Returns high-level ESG and operational KPI cards for the caller's company.
@@ -16,9 +73,11 @@ analyticsRouter.use(requireRole(['admin']));
  */
 analyticsRouter.get('/summary', async (req: Request, res: Response) => {
   try {
-    const companyId = req.user!.companyId || 1;
-    const fromDate = (req.query.from as string) || '2026-07-01';
-    const toDate = (req.query.to as string) || '2026-09-30';
+    const companyId = resolveAdminCompanyId(req, res);
+    if (!companyId) return;
+    const range = parseDateRange(req, res);
+    if (!range) return;
+    const { fromDate, toDate } = range;
 
     // 1. Query Trips and Distance from mv_trips_by_department_day
     const tripsRes = await pool.query(
@@ -78,7 +137,11 @@ analyticsRouter.get('/summary', async (req: Request, res: Response) => {
     });
   } catch (err: any) {
     res.status(500).json({
-      error: { code: 'DATABASE_ERROR', message: err.message, details: {} },
+      error: {
+        code: 'DATABASE_ERROR',
+        message: process.env.NODE_ENV === 'production' ? 'Failed to fetch analytics summary' : err.message,
+        details: {},
+      },
     });
   }
 });
@@ -89,9 +152,11 @@ analyticsRouter.get('/summary', async (req: Request, res: Response) => {
  */
 analyticsRouter.get('/by-department', async (req: Request, res: Response) => {
   try {
-    const companyId = req.user!.companyId || 1;
-    const fromDate = (req.query.from as string) || '2026-07-01';
-    const toDate = (req.query.to as string) || '2026-09-30';
+    const companyId = resolveAdminCompanyId(req, res);
+    if (!companyId) return;
+    const range = parseDateRange(req, res);
+    if (!range) return;
+    const { fromDate, toDate } = range;
 
     const resDb = await pool.query(
       `SELECT 
@@ -115,7 +180,11 @@ analyticsRouter.get('/by-department', async (req: Request, res: Response) => {
     });
   } catch (err: any) {
     res.status(500).json({
-      error: { code: 'DATABASE_ERROR', message: err.message, details: {} },
+      error: {
+        code: 'DATABASE_ERROR',
+        message: process.env.NODE_ENV === 'production' ? 'Failed to fetch department breakdown' : err.message,
+        details: {},
+      },
     });
   }
 });
@@ -126,8 +195,15 @@ analyticsRouter.get('/by-department', async (req: Request, res: Response) => {
  */
 analyticsRouter.get('/timeseries', async (req: Request, res: Response) => {
   try {
-    const companyId = req.user!.companyId || 1;
+    const companyId = resolveAdminCompanyId(req, res);
+    if (!companyId) return;
     const granularity = (req.query.granularity as string) || 'day';
+    if (granularity !== 'day' && granularity !== 'month') {
+      res.status(400).json({
+        error: { code: 'VALIDATION_ERROR', message: 'granularity must be day or month', details: {} },
+      });
+      return;
+    }
 
     if (granularity === 'month') {
       const resDb = await pool.query(
@@ -164,7 +240,11 @@ analyticsRouter.get('/timeseries', async (req: Request, res: Response) => {
     res.json({ data: { companyId, granularity: 'day', series: resDb.rows } });
   } catch (err: any) {
     res.status(500).json({
-      error: { code: 'DATABASE_ERROR', message: err.message, details: {} },
+      error: {
+        code: 'DATABASE_ERROR',
+        message: process.env.NODE_ENV === 'production' ? 'Failed to fetch timeseries' : err.message,
+        details: {},
+      },
     });
   }
 });
@@ -175,7 +255,8 @@ analyticsRouter.get('/timeseries', async (req: Request, res: Response) => {
  */
 analyticsRouter.get('/by-zone', async (req: Request, res: Response) => {
   try {
-    const companyId = req.user!.companyId || 1;
+    const companyId = resolveAdminCompanyId(req, res);
+    if (!companyId) return;
     const resDb = await pool.query(
       `SELECT 
          oz.id AS "originZoneId",
@@ -203,7 +284,11 @@ analyticsRouter.get('/by-zone', async (req: Request, res: Response) => {
     });
   } catch (err: any) {
     res.status(500).json({
-      error: { code: 'DATABASE_ERROR', message: err.message, details: {} },
+      error: {
+        code: 'DATABASE_ERROR',
+        message: process.env.NODE_ENV === 'production' ? 'Failed to fetch zone breakdown' : err.message,
+        details: {},
+      },
     });
   }
 });
@@ -214,7 +299,8 @@ analyticsRouter.get('/by-zone', async (req: Request, res: Response) => {
  */
 analyticsRouter.get('/export', async (req: Request, res: Response) => {
   try {
-    const companyId = req.user!.companyId || 1;
+    const companyId = resolveAdminCompanyId(req, res);
+    if (!companyId) return;
     const format = (req.query.format as string) || 'json';
 
     const resDb = await pool.query(
@@ -232,7 +318,7 @@ analyticsRouter.get('/export', async (req: Request, res: Response) => {
 
     if (format === 'csv') {
       const headers = ['tripId', 'department', 'kind', 'startedAt', 'distanceKm', 'occupancy', 'seatsUsed', 'fuelReimbursedLkr', 'co2Kg', 'co2AvoidedKg'];
-      const rows = resDb.rows.map((r: any) => headers.map((h) => JSON.stringify(r[h] ?? '')).join(','));
+      const rows = resDb.rows.map((r: any) => headers.map((h) => safeCsvCell(r[h])).join(','));
       const csv = [headers.join(','), ...rows].join('\n');
 
       res.setHeader('Content-Type', 'text/csv');
@@ -244,7 +330,157 @@ analyticsRouter.get('/export', async (req: Request, res: Response) => {
     res.json({ data: resDb.rows });
   } catch (err: any) {
     res.status(500).json({
-      error: { code: 'EXPORT_ERROR', message: err.message, details: {} },
+      error: {
+        code: 'EXPORT_ERROR',
+        message: process.env.NODE_ENV === 'production' ? 'Failed to export ESG analytics' : err.message,
+        details: {},
+      },
+    });
+  }
+});
+
+/**
+ * GET /analytics/employees
+ * Returns real enrolled corporate users and confirmed/boarded booking counts for caller's company.
+ */
+analyticsRouter.get('/employees', async (req: Request, res: Response) => {
+  try {
+    const companyId = resolveAdminCompanyId(req, res);
+    if (!companyId) return;
+
+    const [companyRes, usersRes] = await Promise.all([
+      pool.query(
+        `SELECT id, name, email_domains AS "emailDomains"
+         FROM core.companies
+         WHERE id = $1`,
+        [companyId]
+      ),
+      pool.query(
+        `SELECT
+           u.id,
+           u.full_name AS "fullName",
+           u.email,
+           u.role,
+           u.phone,
+           u.corporate_verified AS "corporateVerified",
+           u.created_at AS "createdAt",
+           COUNT(b.id) FILTER (WHERE b.status IN ('confirmed', 'boarded'))::INT AS "activeBookingsCount"
+         FROM core.users u
+         LEFT JOIN booking.bookings b ON b.user_id = u.id
+         WHERE u.company_id = $1
+         GROUP BY u.id, u.full_name, u.email, u.role, u.phone, u.corporate_verified, u.created_at
+         ORDER BY u.full_name ASC`,
+        [companyId]
+      ),
+    ]);
+
+    res.json({
+      data: {
+        companyId,
+        companyName: companyRes.rows[0]?.name || null,
+        employees: usersRes.rows,
+      },
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      error: {
+        code: 'DATABASE_ERROR',
+        message: process.env.NODE_ENV === 'production' ? 'Failed to fetch corporate employee roster' : err.message,
+        details: {},
+      },
+    });
+  }
+});
+
+const ConsentUpdateSchema = z.object({
+  sharedForUrbanPlanning: z.boolean(),
+});
+
+/**
+ * GET /analytics/consent
+ * Returns organization profile and urban planning data-sharing consent settings.
+ */
+analyticsRouter.get('/consent', async (req: Request, res: Response) => {
+  try {
+    const companyId = resolveAdminCompanyId(req, res);
+    if (!companyId) return;
+
+    const result = await pool.query(
+      `SELECT
+         c.id AS "companyId",
+         c.name AS "companyName",
+         c.email_domains AS "emailDomains",
+         COALESCE(cc.shared_for_urban_planning, true) AS "sharedForUrbanPlanning",
+         cc.consented_at AS "consentedAt",
+         cc.updated_at AS "updatedAt"
+       FROM core.companies c
+       LEFT JOIN analytics.company_consent cc ON cc.company_id = c.id
+       WHERE c.id = $1`,
+      [companyId]
+    );
+
+    if (result.rows.length === 0) {
+      res.status(404).json({
+        error: { code: 'COMPANY_NOT_FOUND', message: 'Company record not found', details: {} },
+      });
+      return;
+    }
+
+    res.json({ data: result.rows[0] });
+  } catch (err: any) {
+    res.status(500).json({
+      error: {
+        code: 'DATABASE_ERROR',
+        message: process.env.NODE_ENV === 'production' ? 'Failed to fetch company consent settings' : err.message,
+        details: {},
+      },
+    });
+  }
+});
+
+/**
+ * PUT /analytics/consent
+ * Updates whether company commute flows may be aggregated into differential privacy planning queries.
+ */
+analyticsRouter.put('/consent', async (req: Request, res: Response) => {
+  try {
+    const companyId = resolveAdminCompanyId(req, res);
+    if (!companyId) return;
+
+    const parsed = ConsentUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'sharedForUrbanPlanning boolean is required',
+          details: parsed.error.flatten().fieldErrors,
+        },
+      });
+      return;
+    }
+
+    const result = await pool.query(
+      `INSERT INTO analytics.company_consent (company_id, shared_for_urban_planning, consented_at, updated_at)
+       VALUES ($1, $2, now(), now())
+       ON CONFLICT (company_id) DO UPDATE SET
+         shared_for_urban_planning = EXCLUDED.shared_for_urban_planning,
+         updated_at = now()
+       RETURNING
+         company_id AS "companyId",
+         shared_for_urban_planning AS "sharedForUrbanPlanning",
+         consented_at AS "consentedAt",
+         updated_at AS "updatedAt"`,
+      [companyId, parsed.data.sharedForUrbanPlanning]
+    );
+
+    res.json({ data: result.rows[0] });
+  } catch (err: any) {
+    res.status(500).json({
+      error: {
+        code: 'DATABASE_ERROR',
+        message: process.env.NODE_ENV === 'production' ? 'Failed to update company consent settings' : err.message,
+        details: {},
+      },
     });
   }
 });

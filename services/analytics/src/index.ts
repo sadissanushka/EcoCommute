@@ -1,4 +1,5 @@
 import express, { Request, Response, NextFunction } from 'express';
+import crypto from 'crypto';
 import cors from 'cors';
 import helmet from 'helmet';
 import dotenv from 'dotenv';
@@ -15,13 +16,13 @@ const PORT = process.env.PORT || 8085;
 
 // Security & Parsing
 app.use(helmet());
-app.use(cors());
+app.use(cors({ origin: process.env.CORS_ORIGIN || '*' }));
 app.use(express.json());
 
 // Request tracking
 app.use((req: Request, _res: Response, next: NextFunction) => {
   if (!req.headers['x-request-id']) {
-    req.headers['x-request-id'] = `req-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+    req.headers['x-request-id'] = `req-${crypto.randomUUID()}`;
   }
   next();
 });
@@ -58,7 +59,10 @@ app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
   res.status(err.status || 500).json({
     error: {
       code: err.code || 'INTERNAL_SERVER_ERROR',
-      message: err.message || 'An unexpected error occurred',
+      message:
+        process.env.NODE_ENV === 'production'
+          ? 'An unexpected error occurred'
+          : err.message || 'An unexpected error occurred',
       details: process.env.NODE_ENV === 'development' ? err.stack : {},
     },
   });
