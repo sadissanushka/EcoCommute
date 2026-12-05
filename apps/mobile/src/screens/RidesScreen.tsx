@@ -175,7 +175,7 @@ export const RidesScreen = () => {
           <Text style={Typography.subtitle}>Module 1 — Dijkstra & A* Navigation Engine</Text>
         </View>
 
-        {errorMsg ? <ErrorBanner message={errorMsg} onRetry={loadRides} /> : null}
+        {errorMsg ? <ErrorBanner message={errorMsg} /> : null}
 
         <Card style={styles.planCard}>
           <Text style={styles.cardHeader}>Plan a Carpool</Text>
