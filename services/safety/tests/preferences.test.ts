@@ -4,7 +4,7 @@ import { pool } from '../src/db/pool';
 import { USERS, tokenFor } from './helpers';
 
 /**
- * GET/PUT /safety/preferences: women-only flag and the SOS emergency contact, as used by the web
+ * GET/PUT /safety/preferences: women-only flag, the SOS emergency contact and opt-in trip sharing, as used by the web
  * Settings card and the mobile Safety screen. Each test user's existing preference row (seeded or
  * not) is restored afterwards.
  */
@@ -25,9 +25,11 @@ describe('Safety preferences: emergency contact and women-only flag', () => {
     for (const r of snapshot) {
       await pool.query(
         `INSERT INTO safety.safety_preferences
-           (user_id, women_only, emergency_contact_name, emergency_contact_phone, emergency_contact_email, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
-        [r.user_id, r.women_only, r.emergency_contact_name, r.emergency_contact_phone, r.emergency_contact_email, r.updated_at]
+           (user_id, women_only, emergency_contact_name, emergency_contact_phone, emergency_contact_email,
+            share_trips_with_contact, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [r.user_id, r.women_only, r.emergency_contact_name, r.emergency_contact_phone, r.emergency_contact_email,
+          r.share_trips_with_contact, r.updated_at]
       );
     }
     await pool.end();
@@ -100,5 +102,26 @@ describe('Safety preferences: emergency contact and women-only flag', () => {
     const res = await put(male, { womenOnly: false, emergencyContactEmail: 'contact@example.org' });
     expect(res.status).toBe(200);
     expect(res.body.emergencyContactEmail).toBe('contact@example.org');
+  });
+
+  it('trip sharing is off by default and needs a contact email to turn on', async () => {
+    expect((await get(male)).body.shareTripsWithContact).toBe(false);
+    const res = await put(male, { womenOnly: false, emergencyContactEmail: null, shareTripsWithContact: true });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('CONTACT_EMAIL_REQUIRED');
+  });
+
+  it('turns trip sharing on, keeps it when a client omits the flag, and turns it off', async () => {
+    const on = await put(male, { womenOnly: false, emergencyContactEmail: 'contact@example.org', shareTripsWithContact: true });
+    expect(on.status).toBe(200);
+    expect(on.body.shareTripsWithContact).toBe(true);
+
+    // Older clients (or the web card before this field existed) do not send the flag.
+    const kept = await put(male, { womenOnly: false, emergencyContactName: 'Renamed', emergencyContactEmail: 'contact@example.org' });
+    expect(kept.body.shareTripsWithContact).toBe(true);
+    expect((await get(male)).body.shareTripsWithContact).toBe(true);
+
+    const off = await put(male, { womenOnly: false, emergencyContactEmail: 'contact@example.org', shareTripsWithContact: false });
+    expect(off.body.shareTripsWithContact).toBe(false);
   });
 });

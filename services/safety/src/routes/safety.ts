@@ -246,6 +246,8 @@ const PreferencesSchema = z.object({
     .nullable()
     .optional(),
   emergencyContactEmail: z.string().trim().toLowerCase().email().nullable().optional(),
+  /** Opt-in: email the contact when a trip starts and completes. Omitted = keep the stored value. */
+  shareTripsWithContact: z.boolean().optional(),
 });
 
 function mapPrefs(row: any | undefined) {
@@ -254,6 +256,7 @@ function mapPrefs(row: any | undefined) {
     emergencyContactName: row?.emergency_contact_name ?? null,
     emergencyContactPhone: row?.emergency_contact_phone ?? null,
     emergencyContactEmail: row?.emergency_contact_email ?? null,
+    shareTripsWithContact: row?.share_trips_with_contact ?? false,
     updatedAt: row?.updated_at ?? null,
   };
 }
@@ -297,18 +300,34 @@ safetyRouter.put(
       }
     }
 
+    if (p.shareTripsWithContact && !p.emergencyContactEmail) {
+      return res.status(400).json({
+        error: 'CONTACT_EMAIL_REQUIRED',
+        message: 'Add an emergency contact email to share your trips with them',
+      });
+    }
+
     const result = await pool.query(
       `INSERT INTO safety.safety_preferences
-         (user_id, women_only, emergency_contact_name, emergency_contact_phone, emergency_contact_email, updated_at)
-       VALUES ($1, $2, $3, $4, $5, now())
+         (user_id, women_only, emergency_contact_name, emergency_contact_phone, emergency_contact_email,
+          share_trips_with_contact, updated_at)
+       VALUES ($1, $2, $3, $4, $5, COALESCE($6, false), now())
        ON CONFLICT (user_id) DO UPDATE SET
          women_only = EXCLUDED.women_only,
          emergency_contact_name = EXCLUDED.emergency_contact_name,
          emergency_contact_phone = EXCLUDED.emergency_contact_phone,
          emergency_contact_email = EXCLUDED.emergency_contact_email,
+         share_trips_with_contact = COALESCE($6, safety.safety_preferences.share_trips_with_contact),
          updated_at = now()
        RETURNING *`,
-      [user.id, p.womenOnly, p.emergencyContactName || null, p.emergencyContactPhone || null, p.emergencyContactEmail || null]
+      [
+        user.id,
+        p.womenOnly,
+        p.emergencyContactName || null,
+        p.emergencyContactPhone || null,
+        p.emergencyContactEmail || null,
+        p.shareTripsWithContact ?? null,
+      ]
     );
     res.json(mapPrefs(result.rows[0]));
   })

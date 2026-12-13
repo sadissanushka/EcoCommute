@@ -2,6 +2,7 @@ import { PoolClient } from 'pg';
 import { pool } from '../db/pool';
 import { config } from '../config';
 import { roomManager } from '../websocket/rooms';
+import { sendDueTripEndNotices } from './tripNotifier';
 
 /**
  * Trip watchdog (Module 4). The fix-driven detectors (deviation ladder, stall, trip end) can only
@@ -228,12 +229,15 @@ export async function runWatchdogSweep(opts: SweepOptions = {}): Promise<Watchdo
 }
 
 export function startWatchdog(): NodeJS.Timeout {
-  const run = () =>
+  const run = () => {
     runWatchdogSweep()
       .then((evs) => {
         for (const ev of evs) console.log(`[Watchdog] ${ev.level} trip=${ev.tripId} anomaly=${ev.anomalyId}`);
       })
       .catch((err) => console.error('[Watchdog] Sweep failed:', err.message));
+    // Same cadence: arrival emails for opted-in users whose trip has completed.
+    sendDueTripEndNotices().catch((err) => console.error('[TripNotifier] End-notice sweep failed:', err.message));
+  };
   const t = setInterval(run, config.watchdogIntervalMs);
   t.unref();
   return t;
