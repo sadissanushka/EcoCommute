@@ -3,9 +3,13 @@ import { View, Text, StyleSheet, SafeAreaView, ScrollView } from 'react-native';
 import { Card, Button } from '../components';
 import { Colors, Spacing, Typography, Radius } from '../theme';
 import { useAuthStore } from '../store/authStore';
+import { useNavigation } from '@react-navigation/native';
+import { StackNavigationProp } from '@react-navigation/stack';
+import { MainStackParamList } from '../navigation/types';
 
 export const ProfileScreen = () => {
   const user = useAuthStore((state) => state.user);
+  const navigation = useNavigation<StackNavigationProp<MainStackParamList>>();
   const logout = useAuthStore((state) => state.logout);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
 
@@ -65,6 +69,14 @@ export const ProfileScreen = () => {
               {user?.corporateVerified ? '✔ Verified Corporate Email' : 'Pending Verification'}
             </Text>
           </View>
+          {!user?.corporateVerified && (
+            <Button
+              title="Verify now"
+              variant="outline"
+              onPress={() => navigation.navigate('VerifyEmail')}
+              style={styles.verifyBtn}
+            />
+          )}
           <View style={styles.divider} />
           <View style={styles.infoRow}>
             <Text style={styles.infoLabel}>Company</Text>
@@ -91,6 +103,7 @@ export const ProfileScreen = () => {
 };
 
 const styles = StyleSheet.create({
+  verifyBtn: { marginTop: Spacing.sm },
   safeArea: { flex: 1, backgroundColor: Colors.bgDark },
   container: { padding: Spacing.md },
   header: { marginBottom: Spacing.md },

@@ -6,69 +6,39 @@ import {
   SafeAreaView,
   ScrollView,
   RefreshControl,
-  TouchableOpacity,
   Modal,
   Alert,
 } from 'react-native';
-import { Card, Button } from '../components';
+import { Card, Button, ErrorBanner } from '../components';
 import { Colors, Spacing, Typography, Radius } from '../theme';
 import { apiClient } from '../api/client';
 import { useAuthStore } from '../store/authStore';
+import { useNavigation } from '@react-navigation/native';
+import { StackNavigationProp } from '@react-navigation/stack';
+import { MainStackParamList } from '../navigation/types';
+import { isUnverifiedError } from '../lib/verification';
 
 export const ShuttlesScreen = () => {
   const [trips, setTrips] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [selectedTrip, setSelectedTrip] = useState<any | null>(null);
   const [showSeatModal, setShowSeatModal] = useState(false);
-  const [selectedSeat, setSelectedSeat] = useState<string>('1A');
   const [isBooking, setIsBooking] = useState(false);
   const [myBookings, setMyBookings] = useState<any[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const user = useAuthStore((state) => state.user);
+  const navigation = useNavigation<StackNavigationProp<MainStackParamList>>();
 
   const fetchTrips = async () => {
     setIsLoading(true);
+    setLoadError(null);
     try {
       const res = await apiClient.get('/trips');
-      if (res.data?.trips && res.data.trips.length > 0) {
-        setTrips(res.data.trips);
-      } else {
-        throw new Error('No trips returned');
-      }
-    } catch {
-      // Fallback seed trips matching Module 2 fleet
-      setTrips([
-        {
-          id: 1,
-          routeName: 'Kaduwela Express',
-          originName: 'Kaduwela Interchange',
-          destinationName: 'Colombo Fort (CBD)',
-          departAt: new Date(Date.now() + 3600000 * 2).toISOString(),
-          arriveAt: new Date(Date.now() + 3600000 * 3).toISOString(),
-          availableSeats: 24,
-          vehicle: { plateNo: 'NC-8821', type: 'Toyota Coaster' },
-        },
-        {
-          id: 2,
-          routeName: 'Moratuwa Coastal Line',
-          originName: 'Moratuwa Bus Stand',
-          destinationName: 'Colombo Fort (CBD)',
-          departAt: new Date(Date.now() + 3600000 * 3).toISOString(),
-          arriveAt: new Date(Date.now() + 3600000 * 4.2).toISOString(),
-          availableSeats: 8,
-          vehicle: { plateNo: 'WP-6490', type: 'Toyota HiAce' },
-        },
-        {
-          id: 3,
-          routeName: 'Battaramulla Tech Corridor',
-          originName: 'Battaramulla Admin Complex',
-          destinationName: 'Colombo 07 (Cinnamon Gardens)',
-          departAt: new Date(Date.now() + 3600000 * 1.5).toISOString(),
-          arriveAt: new Date(Date.now() + 3600000 * 2.2).toISOString(),
-          availableSeats: 12,
-          vehicle: { plateNo: 'CP-4521', type: 'Nissan Civilian' },
-        },
-      ]);
+      setTrips(res.data?.trips ?? []);
+    } catch (err: any) {
+      setTrips([]);
+      setLoadError(err?.message || 'Could not load shuttle trips.');
     } finally {
       setIsLoading(false);
     }
@@ -80,7 +50,6 @@ export const ShuttlesScreen = () => {
 
   const handleOpenSeatModal = (trip: any) => {
     setSelectedTrip(trip);
-    setSelectedSeat('1A');
     setShowSeatModal(true);
   };
 
@@ -88,66 +57,36 @@ export const ShuttlesScreen = () => {
     if (!selectedTrip) return;
 
     setIsBooking(true);
-    const seatNumber = parseInt(selectedSeat.replace(/\D/g, ''), 10) || 1;
-
     try {
-      const res = await apiClient.post(`/trips/${selectedTrip.id}/book`, {
-        partySize: 1,
-        seatIds: [seatNumber],
-      });
+      // Seats are allocated server-side (booking-service seat allocation engine).
+      const res = await apiClient.post(`/trips/${selectedTrip.id}/bookings`, { partySize: 1 });
+      const booking = res.data.booking;
 
-      const bookingData = res.data?.booking || {
-        id: Math.floor(Math.random() * 8000) + 1000,
-        tripId: selectedTrip.id,
-        seatLabel: selectedSeat,
-        status: 'confirmed',
-        departAt: selectedTrip.departAt,
-        routeName: selectedTrip.routeName,
-      };
-
-      setMyBookings((prev) => [bookingData, ...prev]);
-
-      // Decrement available seats locally
-      setTrips((prev) =>
-        prev.map((t) =>
-          t.id === selectedTrip.id ? { ...t, availableSeats: Math.max(0, t.availableSeats - 1) } : t
-        )
-      );
-
+      setMyBookings((prev) => [
+        {
+          id: booking.id,
+          tripId: booking.tripId,
+          seatLabel: (booking.assignedSeatIds ?? []).join(', ') || 'assigned at boarding',
+          status: booking.status,
+          departAt: selectedTrip.departAt,
+          routeName: selectedTrip.routeName,
+        },
+        ...prev,
+      ]);
       setShowSeatModal(false);
-      Alert.alert(
-        'Seat Reserved!',
-        `Your seat ${selectedSeat} on "${selectedTrip.routeName}" is confirmed.\nTrip ID: #${selectedTrip.id}`
-      );
-    } catch {
-      // Offline fallback simulation
-      const mockBooking = {
-        id: Math.floor(Math.random() * 8000) + 1000,
-        tripId: selectedTrip.id,
-        seatLabel: selectedSeat,
-        status: 'confirmed',
-        departAt: selectedTrip.departAt,
-        routeName: selectedTrip.routeName,
-      };
-
-      setMyBookings((prev) => [mockBooking, ...prev]);
-      setTrips((prev) =>
-        prev.map((t) =>
-          t.id === selectedTrip.id ? { ...t, availableSeats: Math.max(0, t.availableSeats - 1) } : t
-        )
-      );
-
-      setShowSeatModal(false);
-      Alert.alert(
-        'Seat Reserved (Confirmed)',
-        `Your seat ${selectedSeat} on "${selectedTrip.routeName}" is booked.\nBoarding pass generated.`
-      );
+      Alert.alert('Seat booked', `Booking #${booking.id} on "${selectedTrip.routeName}" is ${booking.status}.`);
+      fetchTrips();
+    } catch (err: any) {
+      if (isUnverifiedError(err)) {
+        setShowSeatModal(false);
+        navigation.navigate('VerifyEmail', { reason: 'booking' });
+        return;
+      }
+      Alert.alert('Booking failed', err?.message || 'The booking could not be completed. Please try again.');
     } finally {
       setIsBooking(false);
     }
   };
-
-  const availableSeatLayout = ['1A', '1B', '2A', '2B', '3A', '3B', '4A', '4B', '5A', '5B'];
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -159,6 +98,17 @@ export const ShuttlesScreen = () => {
           <Text style={Typography.titleLarge}>Corporate Shuttles</Text>
           <Text style={Typography.subtitle}>Module 2 — Fleet & Intelligent Seat Booking</Text>
         </View>
+
+        {user && !user.corporateVerified && (
+          <Card style={styles.verifyCard}>
+            <Text style={Typography.body}>Verify your corporate email to book a seat.</Text>
+            <Button
+              title="Verify now"
+              onPress={() => navigation.navigate('VerifyEmail')}
+              style={styles.verifyButton}
+            />
+          </Card>
+        )}
 
         {/* Confirmed Bookings Section */}
         {myBookings.length > 0 && (
@@ -191,6 +141,14 @@ export const ShuttlesScreen = () => {
           <Text style={Typography.caption}>Live Seat Inventory</Text>
         </View>
 
+        <ErrorBanner message={loadError} />
+        {!isLoading && !loadError && trips.length === 0 && (
+          <Card>
+            <Text style={Typography.body}>No upcoming shuttle runs are open for booking.</Text>
+            <Text style={Typography.caption}>Pull down to refresh.</Text>
+          </Card>
+        )}
+
         {trips.map((t) => (
           <Card key={t.id}>
             <View style={styles.tripHeader}>
@@ -221,28 +179,14 @@ export const ShuttlesScreen = () => {
       >
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>Select Your Shuttle Seat</Text>
+            <Text style={styles.modalTitle}>Book a Shuttle Seat</Text>
             <Text style={styles.modalSub}>
               {selectedTrip?.routeName} • {selectedTrip?.vehicle?.type} ({selectedTrip?.vehicle?.plateNo})
             </Text>
 
-            <Text style={styles.layoutHeader}>Vehicle Seat Layout (Front ➔ Rear):</Text>
-            <View style={styles.gridContainer}>
-              {availableSeatLayout.map((seat) => {
-                const isSelected = selectedSeat === seat;
-                return (
-                  <TouchableOpacity
-                    key={seat}
-                    style={[styles.seatBox, isSelected && styles.seatBoxSelected]}
-                    onPress={() => setSelectedSeat(seat)}
-                  >
-                    <Text style={[styles.seatBoxText, isSelected && styles.seatBoxTextSelected]}>
-                      {seat}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
+            <Text style={styles.layoutHeader}>
+              Your seat is assigned automatically by the seat allocation engine when you book.
+            </Text>
 
             <View style={styles.modalActions}>
               <Button
@@ -252,7 +196,7 @@ export const ShuttlesScreen = () => {
                 style={styles.modalBtn}
               />
               <Button
-                title={`Book Seat ${selectedSeat}`}
+                title="Book Seat"
                 onPress={handleConfirmBooking}
                 isLoading={isBooking}
                 style={styles.modalBtn}
@@ -269,6 +213,8 @@ const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: Colors.bgDark },
   container: { padding: Spacing.md },
   header: { marginBottom: Spacing.md },
+  verifyCard: { marginBottom: Spacing.md, borderColor: Colors.warning, borderWidth: 1 },
+  verifyButton: { marginTop: Spacing.sm },
   sectionHeader: { marginTop: Spacing.sm, marginBottom: Spacing.xs },
   tripHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 },
   routeName: { fontSize: 16, fontWeight: '700', color: Colors.textPrimary },
@@ -287,11 +233,6 @@ const styles = StyleSheet.create({
   modalTitle: { fontSize: 18, fontWeight: '700', color: Colors.textPrimary, marginBottom: 4 },
   modalSub: { fontSize: 13, color: Colors.textSecondary, marginBottom: Spacing.md },
   layoutHeader: { fontSize: 12, fontWeight: '600', color: Colors.textSecondary, marginBottom: Spacing.sm },
-  gridContainer: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm, marginBottom: Spacing.lg, justifyContent: 'center' },
-  seatBox: { width: 54, height: 48, borderRadius: Radius.md, backgroundColor: Colors.bgInput, borderWidth: 1, borderColor: Colors.border, alignItems: 'center', justifyContent: 'center' },
-  seatBoxSelected: { backgroundColor: Colors.primary, borderColor: Colors.primaryLight },
-  seatBoxText: { fontSize: 13, fontWeight: '700', color: Colors.textSecondary },
-  seatBoxTextSelected: { color: '#FFFFFF' },
   modalActions: { flexDirection: 'row', gap: Spacing.sm },
   modalBtn: { flex: 1, height: 42 },
 });

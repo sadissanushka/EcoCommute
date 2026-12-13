@@ -118,6 +118,20 @@ describe('EcoCommute Mobile App – Phase 1: Authentication & Session Tests', ()
       expect(parsed.message).toBe('User already exists');
     });
 
+    test('parseApiError maps the flat safety-service envelope { error: CODE, message }', () => {
+      const safetyError = {
+        response: {
+          status: 400,
+          data: { error: 'INVALID_OTP', message: 'The code is incorrect', attemptsRemaining: 3 },
+        },
+      };
+      const parsed = parseApiError(safetyError);
+      expect(parsed.code).toBe('INVALID_OTP');
+      expect(parsed.message).toBe('The code is incorrect');
+      expect(parsed.status).toBe(400);
+      expect(parsed.details).toEqual({ attemptsRemaining: 3 });
+    });
+
     test('parseApiError provides safe fallback on network disconnect', () => {
       const networkError = {
         code: 'ECONNREFUSED',
@@ -335,5 +349,14 @@ describe('EcoCommute Mobile App – Phase 1: Authentication & Session Tests', ()
       expect(state.user?.role).not.toBe('admin');
       expect(state.user?.role).not.toBe('driver');
     });
+  });
+});
+
+describe('sign-up verification hand-off', () => {
+  test('the flag set at sign-up is cleared on logout', async () => {
+    useAuthStore.getState().setVerifyAfterSignUp(true);
+    expect(useAuthStore.getState().verifyAfterSignUp).toBe(true);
+    await useAuthStore.getState().logout();
+    expect(useAuthStore.getState().verifyAfterSignUp).toBe(false);
   });
 });

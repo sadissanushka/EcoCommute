@@ -29,6 +29,17 @@ export function setTokens(tokens: AuthTokens, user?: User) {
   }
 }
 
+/** Replaces the cached profile (e.g. after the corporate email is verified), keeping the tokens. */
+export function cacheUserProfile(user: User) {
+  sessionStorage.setItem('user_profile', JSON.stringify(user));
+  localStorage.setItem('user_profile', JSON.stringify(user));
+}
+
+/** Booking-service refusal for employees whose corporate email is not verified yet (Module 4 gate). */
+export function isUnverifiedEmailError(err: unknown): boolean {
+  return (err as any)?.code === 'UNVERIFIED_CORPORATE_EMAIL';
+}
+
 export function clearSession() {
   sessionStorage.removeItem('access_token');
   sessionStorage.removeItem('refresh_token');

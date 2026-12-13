@@ -165,6 +165,16 @@ export function parseApiError(error: AxiosError<ApiErrorResponse> | any): {
   details: Record<string, any>;
   status?: number;
 } {
+  // safety-service replies with a flat envelope: { error: 'CODE', message, ...extra }
+  if (typeof error.response?.data?.error === 'string') {
+    const { error: code, message, ...details } = error.response.data as any;
+    return {
+      code,
+      message: message || code,
+      details,
+      status: error.response.status,
+    };
+  }
   if (error.response?.data?.error) {
     return {
       ...error.response.data.error,
