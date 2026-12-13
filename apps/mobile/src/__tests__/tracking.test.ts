@@ -269,6 +269,13 @@ describe('trip-bound SOS and alert text', () => {
       'Route deviation warning: vehicle 320 m off the planned route'
     );
     expect(describeAlert({ type: 'anomaly', level: 'stall', stationarySec: 185.2 })).toBe('Vehicle stationary for 185 s');
+    expect(describeAlert({ type: 'anomaly', level: 'signal_lost', silentSec: 150 })).toBe(
+      'No GPS from the vehicle for 150 s: safety coordinators alerted'
+    );
+    expect(describeAlert({ type: 'anomaly', level: 'signal_restored', gapSec: 300 })).toBe('Vehicle GPS signal restored');
+    expect(describeAlert({ type: 'anomaly', level: 'overdue', overdueMin: 22 })).toBe(
+      'Trip is 22 min past its planned arrival: safety coordinators alerted'
+    );
     expect(describeAlert({ type: 'sos', trigger: 'auto_anomaly' })).toBe('Automatic SOS raised on this trip');
     expect(describeAlert({ type: 'trip_end' })).toBe('Trip completed');
     expect(describeAlert({ type: 'location' })).toBeNull();

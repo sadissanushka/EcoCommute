@@ -30,7 +30,7 @@ export interface Anomaly {
   shuttleTripId: number | null;
   userId: number | null;
   userName: string | null;
-  level: 'warning' | 'admin_alert' | 'auto_sos' | 'stall' | 'trip_end';
+  level: 'warning' | 'admin_alert' | 'auto_sos' | 'stall' | 'trip_end' | 'signal_lost' | 'signal_restored' | 'overdue';
   distanceM: number | null;
   lat: number | null;
   lng: number | null;

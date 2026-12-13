@@ -25,6 +25,9 @@ const LEVEL_LABEL: Record<Anomaly['level'], string> = {
   auto_sos: 'Auto-SOS',
   stall: 'Stalled vehicle',
   trip_end: 'Trip completed',
+  signal_lost: 'Signal lost',
+  signal_restored: 'Signal restored',
+  overdue: 'Trip overdue',
 };
 
 const LEVEL_STYLE: Record<Anomaly['level'], string> = {
@@ -33,6 +36,9 @@ const LEVEL_STYLE: Record<Anomaly['level'], string> = {
   auto_sos: 'bg-red-600 text-white',
   stall: 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200',
   trip_end: 'bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-200',
+  signal_lost: 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200',
+  signal_restored: 'bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-200',
+  overdue: 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200',
 };
 
 const fmtTime = (iso: string) =>
@@ -57,9 +63,18 @@ function describeLive(msg: any): FeedItem | null {
         text: `${msg.trigger === 'auto_anomaly' ? 'Automatic' : 'Manual'} SOS #${msg.eventId} from ${msg.userName ?? `user ${msg.userId}`}${msg.tripId ? ` on trip #${msg.tripId}` : ''}`,
       };
     case 'admin_alert':
-      return msg.level === 'stall'
-        ? { key, at, severe: false, text: `Trip #${msg.tripId}: vehicle stationary for ${Math.round(msg.stationarySec / 60)} min` }
-        : { key, at, severe: true, text: `Trip #${msg.tripId}: vehicle ${Math.round(msg.distanceM)} m off the planned route` };
+      switch (msg.level) {
+        case 'stall':
+          return { key, at, severe: false, text: `Trip #${msg.tripId}: vehicle stationary for ${Math.round(msg.stationarySec / 60)} min` };
+        case 'signal_lost':
+          return { key, at, severe: true, text: `Trip #${msg.tripId}: no GPS from the vehicle for ${Math.round(msg.silentSec / 60)} min` };
+        case 'signal_restored':
+          return { key, at, severe: false, text: `Trip #${msg.tripId}: GPS signal back after ${Math.round(msg.gapSec / 60)} min` };
+        case 'overdue':
+          return { key, at, severe: true, text: `Trip #${msg.tripId}: ${msg.overdueMin} min past planned arrival and not at destination` };
+        default:
+          return { key, at, severe: true, text: `Trip #${msg.tripId}: vehicle ${Math.round(msg.distanceM)} m off the planned route` };
+      }
     case 'sos_status':
       return { key, at, severe: false, text: `SOS #${msg.eventId} is now ${msg.status}` };
     case 'trip_end':
