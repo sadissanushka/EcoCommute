@@ -471,3 +471,14 @@ CREATE TABLE IF NOT EXISTS safety.safety_preferences (
   emergency_contact_email TEXT,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- Opt-in trip sharing with the emergency contact (migration 202612131200__safety__trip_contact_notifications.sql)
+ALTER TABLE safety.safety_preferences
+  ADD COLUMN IF NOT EXISTS share_trips_with_contact BOOLEAN NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS safety.trip_contact_notifications (
+  trip_id BIGINT NOT NULL REFERENCES core.trips(id) ON DELETE CASCADE,
+  user_id BIGINT NOT NULL REFERENCES core.users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('start', 'end')),
+  contact_email TEXT NOT NULL,
+  sent_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (trip_id, user_id, kind)
+);
