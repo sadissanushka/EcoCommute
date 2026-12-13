@@ -34,6 +34,7 @@ interface SafetyPreferences {
   emergencyContactName: string | null;
   emergencyContactPhone: string | null;
   emergencyContactEmail: string | null;
+  shareTripsWithContact?: boolean;
   corporateVerified?: boolean;
   womenOnlyEligible?: boolean;
 }

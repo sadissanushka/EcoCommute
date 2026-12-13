@@ -8,7 +8,7 @@ import { safetyApi, SafetyPreferences } from '../api/client';
  */
 export const SafetyPreferencesCard: React.FC = () => {
   const [prefs, setPrefs] = useState<SafetyPreferences | null>(null);
-  const [draft, setDraft] = useState({ name: '', phone: '', email: '', womenOnly: false });
+  const [draft, setDraft] = useState({ name: '', phone: '', email: '', womenOnly: false, shareTrips: false });
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
@@ -20,6 +20,7 @@ export const SafetyPreferencesCard: React.FC = () => {
       phone: p.emergencyContactPhone ?? '',
       email: p.emergencyContactEmail ?? '',
       womenOnly: p.womenOnly,
+      shareTrips: p.shareTripsWithContact ?? false,
     });
 
   useEffect(() => {
@@ -41,6 +42,7 @@ export const SafetyPreferencesCard: React.FC = () => {
         emergencyContactName: draft.name.trim() || null,
         emergencyContactPhone: draft.phone.trim() || null,
         emergencyContactEmail: draft.email.trim() || null,
+        shareTripsWithContact: draft.shareTrips,
       });
       setPrefs({ ...prefs!, ...updated });
       syncDraft({ ...prefs!, ...updated });
@@ -96,6 +98,23 @@ export const SafetyPreferencesCard: React.FC = () => {
           {field('Emergency contact name', 'name', 'text', 'Not set')}
           {field('Emergency contact phone', 'phone', 'tel', 'Not set')}
           {field('Emergency contact email (SOS alerts)', 'email', 'email', 'Not set: SOS will alert your company only')}
+
+          <div className="flex items-center justify-between pt-1 border-t border-slate-100">
+            <div className="pr-3">
+              <p className="text-sm font-medium text-slate-900">Share my trips with this contact</p>
+              <p className="text-xs text-slate-600">
+                Email them when a tracked trip starts and when it is completed. Needs a contact email.
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              aria-label="Share my trips with my emergency contact"
+              disabled={!editing}
+              checked={draft.shareTrips}
+              onChange={(e) => setDraft((d) => ({ ...d, shareTrips: e.target.checked }))}
+              className="w-5 h-5 accent-green-700 cursor-pointer disabled:cursor-not-allowed"
+            />
+          </div>
 
           <div className="flex items-center justify-between pt-1 border-t border-slate-100">
             <div className="pr-3">
