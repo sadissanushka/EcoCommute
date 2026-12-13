@@ -75,8 +75,11 @@ const MainTabs = () => {
 };
 
 const MainNavigator = () => {
+  // Read once: a fresh sign-up starts on email verification; everyone else starts on the tabs.
+  const [startOnVerify] = React.useState(() => useAuthStore.getState().verifyAfterSignUp);
   return (
     <MainStack.Navigator
+      initialRouteName={startOnVerify ? 'VerifyEmail' : 'Tabs'}
       screenOptions={{
         headerShown: false,
         cardStyle: { backgroundColor: Colors.bgDark },
@@ -86,6 +89,7 @@ const MainNavigator = () => {
       <MainStack.Screen
         name="VerifyEmail"
         component={VerifyEmailScreen}
+        initialParams={startOnVerify ? { reason: 'signup' } : undefined}
         options={{
           headerShown: true,
           title: 'Email verification',

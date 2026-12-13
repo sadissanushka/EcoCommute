@@ -1,4 +1,6 @@
 import {
+  shouldAutoRequestCode,
+  verificationIntro,
   UNVERIFIED_CODE,
   cooldownFromError,
   isCompleteOtp,
@@ -45,5 +47,19 @@ describe('Module 4: corporate email verification helpers', () => {
     expect(otpErrorMessage({ code: 'MAX_ATTEMPTS_EXCEEDED' })).toMatch(/Too many/);
     expect(otpErrorMessage({ code: 'INVALID_DOMAIN' })).toMatch(/domain/);
     expect(otpErrorMessage({ code: 'SOMETHING_ELSE', message: 'Server said no' })).toBe('Server said no');
+  });
+});
+
+describe('verification screen entry points', () => {
+  test('only a fresh sign-up sends the code without a tap', () => {
+    expect(shouldAutoRequestCode('signup')).toBe(true);
+    expect(shouldAutoRequestCode('booking')).toBe(false);
+    expect(shouldAutoRequestCode(undefined)).toBe(false);
+  });
+
+  test('explains why the user is asked to verify', () => {
+    expect(verificationIntro('signup')).toMatch(/account is ready/);
+    expect(verificationIntro('booking')).toMatch(/verified employees only/);
+    expect(verificationIntro(undefined)).toMatch(/Verify your corporate email/);
   });
 });

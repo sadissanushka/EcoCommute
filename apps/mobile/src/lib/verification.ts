@@ -51,3 +51,15 @@ export function otpErrorMessage(err: { code?: string; message?: string; details?
       return err.message || 'Something went wrong. Please try again.';
   }
 }
+
+/** Intro line of the verification screen for why the user landed there. */
+export function verificationIntro(reason: 'booking' | 'signup' | undefined): string {
+  if (reason === 'signup') return 'Your account is ready. Verify your corporate email to book shuttles and rides.';
+  if (reason === 'booking') return 'Booking is available to verified employees only.';
+  return 'Verify your corporate email to book shuttles and rides.';
+}
+
+/** After sign-up the code is requested automatically, as on the web; elsewhere the user asks for it. */
+export function shouldAutoRequestCode(reason: 'booking' | 'signup' | undefined): boolean {
+  return reason === 'signup';
+}
