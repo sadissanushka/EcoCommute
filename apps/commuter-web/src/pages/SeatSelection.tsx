@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { bookingApi } from '../api/client';
+import { bookingApi, isUnverifiedEmailError } from '../api/client';
 import { ShuttleTrip, Seat, BookingConfirmation, SeatHold, WaitlistEntry } from '../types';
 
 interface SeatSelectionProps {
@@ -8,6 +8,8 @@ interface SeatSelectionProps {
   onBookingSuccess: () => void;
   onBack: () => void;
   onNavigateToBookings?: () => void;
+  /** Called when booking-service refuses with UNVERIFIED_CORPORATE_EMAIL. */
+  onVerificationRequired?: () => void;
 }
 
 export const SeatSelection: React.FC<SeatSelectionProps> = ({
@@ -16,6 +18,7 @@ export const SeatSelection: React.FC<SeatSelectionProps> = ({
   onBookingSuccess,
   onBack,
   onNavigateToBookings,
+  onVerificationRequired,
 }) => {
   const [trip, setTrip] = useState<ShuttleTrip | null>(null);
   const [selectedSeats, setSelectedSeats] = useState<Seat[]>([]);
@@ -165,6 +168,7 @@ export const SeatSelection: React.FC<SeatSelectionProps> = ({
         setSelectedSeats(heldSeatModels);
       }
     } catch (err: any) {
+      if (isUnverifiedEmailError(err) && onVerificationRequired) return onVerificationRequired();
       setError(err.message || 'Failed to hold seats.');
       if (err.status === 409) {
         await loadTripDetails();
@@ -186,6 +190,7 @@ export const SeatSelection: React.FC<SeatSelectionProps> = ({
       setSuccessBooking(booking);
       setActiveHold(null);
     } catch (err: any) {
+      if (isUnverifiedEmailError(err) && onVerificationRequired) return onVerificationRequired();
       setError(err.message || 'Failed to confirm reservation.');
       if (err.status === 409) {
         setActiveHold(null);
@@ -232,6 +237,7 @@ export const SeatSelection: React.FC<SeatSelectionProps> = ({
       const booking = await bookingApi.createBooking(tripId, partySize, seatIds, requireAccessible);
       setSuccessBooking(booking);
     } catch (err: any) {
+      if (isUnverifiedEmailError(err) && onVerificationRequired) return onVerificationRequired();
       setError(err.message || 'Failed to complete booking.');
       if (err.status === 409) {
         await loadTripDetails();
@@ -250,6 +256,7 @@ export const SeatSelection: React.FC<SeatSelectionProps> = ({
       const entry = await bookingApi.joinWaitlist(tripId, partySize);
       setWaitlistEntry(entry);
     } catch (err: any) {
+      if (isUnverifiedEmailError(err) && onVerificationRequired) return onVerificationRequired();
       setError(err.message || 'Failed to join waitlist.');
     } finally {
       setJoiningWaitlist(false);
