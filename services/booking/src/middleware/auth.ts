@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
+import { isCorporateVerified } from '../services/corporateVerification';
 
 export type UserRole = 'employee' | 'driver' | 'admin' | 'policymaker';
 
@@ -85,4 +86,38 @@ export function requireRole(...allowedRoles: UserRole[]) {
 
     next();
   };
+}
+
+/**
+ * Module 4: only employees who have verified their corporate email by OTP may book shuttle seats.
+ * The flag is read from core.users rather than the JWT claim, because an access token issued before
+ * verification keeps the old claim until it is refreshed. Must run after requireAuth.
+ * Safety endpoints (SOS) live in safety-service and are never gated by this.
+ */
+export async function requireCorporateVerified(req: Request, res: Response, next: NextFunction): Promise<void> {
+  if (!req.user) {
+    res.status(401).json({
+      error: { code: 'UNAUTHORIZED', message: 'Authentication required', details: {} },
+    });
+    return;
+  }
+
+  try {
+    if (!(await isCorporateVerified(req.user.userId))) {
+      res.status(403).json({
+        error: {
+          code: 'UNVERIFIED_CORPORATE_EMAIL',
+          message: 'Verify your corporate email before booking a seat',
+          details: {},
+        },
+      });
+      return;
+    }
+    next();
+  } catch (err: any) {
+    console.error('[BookingService] Corporate verification lookup failed:', err.message);
+    res.status(503).json({
+      error: { code: 'VERIFICATION_CHECK_FAILED', message: 'Could not confirm verification status', details: {} },
+    });
+  }
 }

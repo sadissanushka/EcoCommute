@@ -5,6 +5,10 @@ import { bookingRouter } from '../src/routes/booking.routes';
 import { pool } from '../src/db/pool';
 import jwt from 'jsonwebtoken';
 
+// Seat-booking routes require a corporate-verified user (Module 4); these suites test booking logic
+// for verified users. The gate itself is covered in tests/verification.test.ts.
+jest.mock('../src/services/corporateVerification', () => ({ isCorporateVerified: jest.fn().mockResolvedValue(true) }));
+
 const app = express();
 app.use(express.json());
 app.use('/', bookingRouter);
