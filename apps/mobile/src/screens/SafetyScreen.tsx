@@ -14,6 +14,9 @@ import { Card } from '../components';
 import { Colors, Spacing, Typography, Radius } from '../theme';
 import { apiClient } from '../api/client';
 import { EmergencyContactCard } from '../components/EmergencyContactCard';
+import { LiveTrackingCard } from '../components/LiveTrackingCard';
+import { MyBooking, buildSosRequest, pickTrackableBooking } from '../lib/tracking';
+import { startTracking, stopTracking, useTrackingStore } from '../services/liveTracking';
 import { EmergencyContactPayload } from '../lib/emergencyContact';
 
 /** Shapes returned by services/safety (GET /safety/sos/mine, GET|PUT /safety/preferences). */
@@ -51,6 +54,23 @@ export const SafetyScreen = () => {
   const [isSubmittingSos, setIsSubmittingSos] = useState(false);
   const [sosError, setSosError] = useState<string | null>(null);
   const [savingPrefs, setSavingPrefs] = useState(false);
+  const [bookings, setBookings] = useState<MyBooking[]>([]);
+  const [loadingBookings, setLoadingBookings] = useState(true);
+  const [bookingsError, setBookingsError] = useState<string | null>(null);
+  const trackedTripId = useTrackingStore((s) => s.coreTripId);
+
+  const loadBookings = useCallback(async () => {
+    setLoadingBookings(true);
+    setBookingsError(null);
+    try {
+      const res = await apiClient.get<{ bookings: MyBooking[] }>('/bookings/me');
+      setBookings(res.data.bookings ?? []);
+    } catch (err) {
+      setBookingsError(errorMessage(err, 'Could not load your bookings'));
+    } finally {
+      setLoadingBookings(false);
+    }
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -71,23 +91,27 @@ export const SafetyScreen = () => {
 
   useEffect(() => {
     load();
-  }, [load]);
+    loadBookings();
+  }, [load, loadBookings]);
 
-  // Manual SOS. No trip or GPS fix is attached from this screen: the server records a trip-less
-  // SOS and alerts the company's safety coordinators. Trip-bound SOS with location is raised from
-  // the live tracking session, where the trip room and current fix are known.
+  // Manual SOS. While live tracking is joined to a trip the SOS is bound to that trip (the room
+  // and admins are alerted with the trip) and carries the last GPS fix if it is under 2 minutes old.
+  // Without tracking it is a trip-less SOS that still alerts the company's safety coordinators.
   const triggerSos = async () => {
     setHolding(false);
     setIsSubmittingSos(true);
     setSosError(null);
     try {
-      const res = await apiClient.post<{ status: 'created' | 'already_open'; event: SosEvent }>('/safety/sos', {
-        note: 'Manual SOS raised from the mobile Safety screen',
-      });
+      const { coreTripId, lastFix } = useTrackingStore.getState();
+      const res = await apiClient.post<{ status: 'created' | 'already_open'; event: SosEvent }>(
+        '/safety/sos',
+        buildSosRequest(coreTripId, lastFix, Date.now(), 'Manual SOS raised from the mobile Safety screen')
+      );
       setActiveSos(res.data.event);
       Alert.alert(
         'SOS sent',
-        `Incident #${res.data.event.id} is ${res.data.status === 'created' ? 'open' : 'already open'}. ` +
+        `Incident #${res.data.event.id} is ${res.data.status === 'created' ? 'open' : 'already open'}` +
+          `${res.data.event.tripId ? ` on trip #${res.data.event.tripId}` : ''}. ` +
           'Your company safety coordinators have been alerted.'
       );
     } catch (err) {
@@ -192,6 +216,20 @@ export const SafetyScreen = () => {
           {sosError && <Text style={styles.errorText}>SOS NOT SENT: {sosError}. Hold again to retry, or call 119.</Text>}
         </Card>
 
+        <LiveTrackingCard
+          trackable={pickTrackableBooking(bookings, Date.now())}
+          loadingBookings={loadingBookings}
+          bookingsError={bookingsError}
+          onStart={(b) => {
+            startTracking(b).catch((err) => Alert.alert('Tracking not started', errorMessage(err, 'Could not start tracking')));
+          }}
+          onStop={stopTracking}
+          onRetryBookings={loadBookings}
+        />
+        {trackedTripId !== null && (
+          <Text style={styles.sosBinding}>An SOS raised now is linked to trip #{trackedTripId} with your last location.</Text>
+        )}
+
         <View style={styles.sectionHeader}>
           <Text style={Typography.titleMedium}>Safety Protection Services</Text>
         </View>
@@ -273,6 +311,7 @@ const styles = StyleSheet.create({
   sosBtnHolding: { backgroundColor: '#991b1b' },
   sosBtnDisabled: { opacity: 0.6 },
   sosBtnText: { color: '#ffffff', fontWeight: '800', fontSize: 15, letterSpacing: 0.5 },
+  sosBinding: { color: Colors.textSecondary, fontSize: 12, marginTop: Spacing.xs },
   sectionHeader: { marginTop: Spacing.lg, marginBottom: Spacing.xs },
   featureRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   featureInfo: { flex: 1, marginRight: Spacing.sm },

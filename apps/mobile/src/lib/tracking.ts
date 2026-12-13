@@ -111,3 +111,59 @@ export function pickTrackableBooking(bookings: MyBooking[], nowMs: number): MyBo
     .sort((a, b) => Date.parse(a.depart_at) - Date.parse(b.depart_at));
   return live[0] ?? null;
 }
+
+/** A fix older than this is not attached to an SOS as the "current" position. */
+export const SOS_FIX_MAX_AGE_MS = 2 * 60 * 1000;
+
+export function isFreshFix(fix: GpsFix | null, nowMs: number): fix is GpsFix {
+  if (!fix) return false;
+  const t = Date.parse(fix.recordedAt);
+  return Number.isFinite(t) && nowMs - t <= SOS_FIX_MAX_AGE_MS;
+}
+
+/**
+ * SOS request body for POST /safety/sos: bound to the tracked trip when the room was joined, and
+ * carrying the last fix when it is fresh. Falls back to a trip-less SOS (still alerts admins).
+ */
+export function buildSosRequest(coreTripId: number | null, lastFix: GpsFix | null, nowMs: number, note: string) {
+  return {
+    ...(coreTripId !== null ? { tripId: coreTripId } : {}),
+    ...(isFreshFix(lastFix, nowMs) ? { lat: lastFix.lat, lng: lastFix.lng } : {}),
+    note,
+  };
+}
+
+/** One-line description of a server message shown on the tracking card. */
+export function describeAlert(msg: { type: string; [k: string]: unknown } | null): string | null {
+  if (!msg) return null;
+  const m = (k: string) => (typeof msg[k] === 'number' ? Math.round(msg[k] as number) : null);
+  switch (msg.type) {
+    case 'anomaly':
+      switch (msg.level) {
+        case 'warning':
+          return `Route deviation warning: vehicle ${m('distanceM')} m off the planned route`;
+        case 'admin_alert':
+          return `Deviation escalated to safety coordinators (${m('distanceM')} m off route)`;
+        case 'auto_sos':
+          return 'Severe sustained deviation: automatic SOS raised';
+        case 'normal':
+          return 'Back on the planned route';
+        case 'stall':
+          return `Vehicle stationary for ${m('stationarySec')} s`;
+        case 'stall_cleared':
+          return 'Vehicle moving again';
+        default:
+          return `Route status: ${String(msg.level)}`;
+      }
+    case 'sos':
+      return msg.trigger === 'auto_anomaly' ? 'Automatic SOS raised on this trip' : 'SOS raised on this trip';
+    case 'sos_status':
+      return `SOS ${String(msg.status)}`;
+    case 'trip_end':
+      return 'Trip completed';
+    case 'error':
+      return String(msg.message ?? msg.code ?? 'Tracking error');
+    default:
+      return null;
+  }
+}

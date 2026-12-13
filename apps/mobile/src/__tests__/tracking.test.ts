@@ -1,5 +1,8 @@
 import {
+  buildSosRequest,
+  describeAlert,
   fixFromPosition,
+  isFreshFix,
   isTerminalClose,
   pickTrackableBooking,
   reconnectDelayMs,
@@ -238,5 +241,37 @@ describe('SafetySocket protocol client', () => {
     expect(s.currentStatus).toBe('idle');
     ws.serverClose(1006);
     expect(timers).toHaveLength(0);
+  });
+});
+
+describe('trip-bound SOS and alert text', () => {
+  const now = Date.UTC(2026, 11, 13, 8, 30, 0);
+  const fix = (agoSec: number) => ({ lat: 6.9, lng: 79.9, recordedAt: new Date(now - agoSec * 1000).toISOString() });
+
+  test('only a fix from the last 2 minutes counts as current', () => {
+    expect(isFreshFix(fix(30), now)).toBe(true);
+    expect(isFreshFix(fix(121), now)).toBe(false);
+    expect(isFreshFix(null, now)).toBe(false);
+  });
+
+  test('SOS carries the core trip id and the last fresh fix', () => {
+    expect(buildSosRequest(11, fix(5), now, 'n')).toEqual({ tripId: 11, lat: 6.9, lng: 79.9, note: 'n' });
+  });
+
+  test('SOS drops a stale fix but keeps the trip, and is trip-less when not tracking', () => {
+    expect(buildSosRequest(11, fix(600), now, 'n')).toEqual({ tripId: 11, note: 'n' });
+    expect(buildSosRequest(null, fix(5), now, 'n')).toEqual({ lat: 6.9, lng: 79.9, note: 'n' });
+    expect(buildSosRequest(null, null, now, 'n')).toEqual({ note: 'n' });
+  });
+
+  test('describes server alerts for the tracking card', () => {
+    expect(describeAlert({ type: 'anomaly', level: 'warning', distanceM: 320.4 })).toBe(
+      'Route deviation warning: vehicle 320 m off the planned route'
+    );
+    expect(describeAlert({ type: 'anomaly', level: 'stall', stationarySec: 185.2 })).toBe('Vehicle stationary for 185 s');
+    expect(describeAlert({ type: 'sos', trigger: 'auto_anomaly' })).toBe('Automatic SOS raised on this trip');
+    expect(describeAlert({ type: 'trip_end' })).toBe('Trip completed');
+    expect(describeAlert({ type: 'location' })).toBeNull();
+    expect(describeAlert(null)).toBeNull();
   });
 });
