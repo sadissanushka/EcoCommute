@@ -168,6 +168,8 @@ CREATE TABLE IF NOT EXISTS booking.shuttle_trips (
 );
 CREATE INDEX IF NOT EXISTS idx_booking_shuttle_trips_depart ON booking.shuttle_trips(depart_at);
 CREATE INDEX IF NOT EXISTS idx_booking_shuttle_trips_route ON booking.shuttle_trips(route_id);
+-- Women-only trips (mirrors migration 202612131000__booking__add_women_only_to_shuttle_trips.sql)
+ALTER TABLE booking.shuttle_trips ADD COLUMN IF NOT EXISTS women_only BOOLEAN NOT NULL DEFAULT false;
 
 CREATE TABLE IF NOT EXISTS booking.bookings (
   id BIGSERIAL PRIMARY KEY,
