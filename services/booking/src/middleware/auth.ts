@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { isCorporateVerified } from '../services/corporateVerification';
+import { womenOnlyDecision } from '../services/womenOnlyPolicy';
 
 export type UserRole = 'employee' | 'driver' | 'admin' | 'policymaker';
 
@@ -118,6 +119,38 @@ export async function requireCorporateVerified(req: Request, res: Response, next
     console.error('[BookingService] Corporate verification lookup failed:', err.message);
     res.status(503).json({
       error: { code: 'VERIFICATION_CHECK_FAILED', message: 'Could not confirm verification status', details: {} },
+    });
+  }
+}
+
+/**
+ * Module 4: refuses seat bookings, holds and waitlist joins on a women-only shuttle trip (route
+ * param :id) for users who are not eligible. Unknown trips fall through so the route handler
+ * returns its usual 404. Must run after requireAuth.
+ */
+export async function requireWomenOnlyEligibility(req: Request, res: Response, next: NextFunction): Promise<void> {
+  const tripId = parseInt(req.params.id, 10);
+  if (!req.user || isNaN(tripId)) {
+    next();
+    return;
+  }
+
+  try {
+    if ((await womenOnlyDecision(tripId, req.user.userId)) === 'not_eligible') {
+      res.status(403).json({
+        error: {
+          code: 'WOMEN_ONLY_TRIP',
+          message: 'This shuttle trip is reserved for women commuters',
+          details: { tripId },
+        },
+      });
+      return;
+    }
+    next();
+  } catch (err: any) {
+    console.error('[BookingService] Women-only eligibility lookup failed:', err.message);
+    res.status(503).json({
+      error: { code: 'ELIGIBILITY_CHECK_FAILED', message: 'Could not confirm trip eligibility', details: {} },
     });
   }
 }

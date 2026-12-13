@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import crypto from 'crypto';
 import { pool } from '../db/pool';
-import { requireAuth, requireCorporateVerified, requireRole } from '../middleware/auth';
+import { requireAuth, requireCorporateVerified, requireRole, requireWomenOnlyEligibility } from '../middleware/auth';
 import {
   allocateSeats,
   expireStaleHolds,
@@ -52,6 +52,7 @@ const createTripSchema = z.object({
   departAt: z.string().datetime(),
   arriveAt: z.string().datetime(),
   bookingCutoffAt: z.string().datetime(),
+  womenOnly: z.boolean().optional().default(false),
 });
 
 const updateTripSchema = z.object({
@@ -61,6 +62,7 @@ const updateTripSchema = z.object({
   arriveAt: z.string().datetime().optional(),
   status: z.enum(['scheduled', 'boarding', 'in_progress', 'completed', 'cancelled']).optional(),
   bookingCutoffAt: z.string().datetime().optional(),
+  womenOnly: z.boolean().optional(),
 });
 
 // ============================================================================
@@ -94,6 +96,7 @@ bookingRouter.get('/trips', async (req: Request, res: Response) => {
         st.arrive_at,
         st.status,
         st.booking_cutoff_at,
+        st.women_only,
         (v.capacity - COALESCE(booked.count, 0)) AS available_seats
       FROM booking.shuttle_trips st
       JOIN booking.shuttle_routes sr ON sr.id = st.route_id
@@ -159,6 +162,7 @@ bookingRouter.get('/trips', async (req: Request, res: Response) => {
         arriveAt: t.arrive_at,
         status: t.status,
         bookingCutoffAt: t.booking_cutoff_at,
+        womenOnly: t.women_only,
         availableSeats: Math.max(0, parseInt(t.available_seats, 10)),
       })),
     });
@@ -234,6 +238,7 @@ bookingRouter.get('/trips/:id', async (req: Request, res: Response) => {
         arriveAt: trip.arrive_at,
         status: trip.status,
         bookingCutoffAt: trip.booking_cutoff_at,
+        womenOnly: trip.women_only,
         vehicle: {
           id: trip.vehicle_id,
           plateNo: trip.plate_no,
@@ -432,7 +437,7 @@ bookingRouter.post('/trips', requireAuth, requireRole('admin'), async (req: Requ
     return;
   }
 
-  const { routeId, vehicleId, driverId, departAt, arriveAt, bookingCutoffAt } = parseResult.data;
+  const { routeId, vehicleId, driverId, departAt, arriveAt, bookingCutoffAt, womenOnly } = parseResult.data;
 
   if (new Date(bookingCutoffAt) >= new Date(departAt)) {
     res.status(400).json({
@@ -447,10 +452,10 @@ bookingRouter.post('/trips', requireAuth, requireRole('admin'), async (req: Requ
 
   try {
     const result = await pool.query(
-      `INSERT INTO booking.shuttle_trips (route_id, vehicle_id, driver_id, depart_at, arrive_at, booking_cutoff_at, status)
-       VALUES ($1, $2, $3, $4, $5, $6, 'scheduled')
+      `INSERT INTO booking.shuttle_trips (route_id, vehicle_id, driver_id, depart_at, arrive_at, booking_cutoff_at, women_only, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'scheduled')
        RETURNING *`,
-      [routeId, vehicleId, driverId || null, departAt, arriveAt, bookingCutoffAt]
+      [routeId, vehicleId, driverId || null, departAt, arriveAt, bookingCutoffAt, womenOnly]
     );
 
     res.status(201).json({ trip: result.rows[0] });
@@ -481,7 +486,7 @@ bookingRouter.patch('/trips/:id', requireAuth, requireRole('admin'), async (req:
     return;
   }
 
-  const { driverId, vehicleId, departAt, arriveAt, status, bookingCutoffAt } = parseResult.data;
+  const { driverId, vehicleId, departAt, arriveAt, status, bookingCutoffAt, womenOnly } = parseResult.data;
 
   try {
     const tripCheck = await pool.query('SELECT id FROM booking.shuttle_trips WHERE id = $1', [tripId]);
@@ -517,6 +522,10 @@ bookingRouter.patch('/trips/:id', requireAuth, requireRole('admin'), async (req:
     if (bookingCutoffAt !== undefined) {
       updates.push(`booking_cutoff_at = $${idx++}`);
       values.push(bookingCutoffAt);
+    }
+    if (womenOnly !== undefined) {
+      updates.push(`women_only = $${idx++}`);
+      values.push(womenOnly);
     }
 
     if (updates.length === 0) {
@@ -672,7 +681,7 @@ bookingRouter.patch('/vehicles/:id', requireAuth, requireRole('admin'), async (r
 // ============================================================================
 
 // POST /trips/:id/bookings - Transactional booking with cutoff, intelligent allocation, and idempotency
-bookingRouter.post('/trips/:id/bookings', requireAuth, requireCorporateVerified, async (req: Request, res: Response) => {
+bookingRouter.post('/trips/:id/bookings', requireAuth, requireCorporateVerified, requireWomenOnlyEligibility, async (req: Request, res: Response) => {
   const tripId = parseInt(req.params.id, 10);
   if (isNaN(tripId)) {
     res.status(400).json({ error: { code: 'INVALID_ID', message: 'Trip ID must be integer', details: {} } });
@@ -1200,7 +1209,7 @@ bookingRouter.delete('/bookings/:id', requireAuth, async (req: Request, res: Res
 // ============================================================================
 
 // POST /trips/:id/waitlist - Join FIFO waitlist
-bookingRouter.post('/trips/:id/waitlist', requireAuth, requireCorporateVerified, async (req: Request, res: Response) => {
+bookingRouter.post('/trips/:id/waitlist', requireAuth, requireCorporateVerified, requireWomenOnlyEligibility, async (req: Request, res: Response) => {
   const tripId = parseInt(req.params.id, 10);
   if (isNaN(tripId)) {
     res.status(400).json({ error: { code: 'INVALID_ID', message: 'Trip ID must be integer', details: {} } });
@@ -1489,7 +1498,7 @@ bookingRouter.get('/trips/waitlist/me', requireAuth, getUserWaitlistsHandler);
 // ============================================================================
 
 // POST /trips/:id/holds - Create temporary seat hold
-bookingRouter.post('/trips/:id/holds', requireAuth, requireCorporateVerified, async (req: Request, res: Response) => {
+bookingRouter.post('/trips/:id/holds', requireAuth, requireCorporateVerified, requireWomenOnlyEligibility, async (req: Request, res: Response) => {
   const tripId = parseInt(req.params.id, 10);
   if (isNaN(tripId)) {
     res.status(400).json({ error: { code: 'INVALID_ID', message: 'Trip ID must be integer', details: {} } });
@@ -1718,7 +1727,7 @@ bookingRouter.get('/trips/:id/holds/:holdId', requireAuth, async (req: Request, 
 });
 
 // POST /trips/:id/holds/:holdId/confirm - Confirm active hold into booking
-bookingRouter.post('/trips/:id/holds/:holdId/confirm', requireAuth, requireCorporateVerified, async (req: Request, res: Response) => {
+bookingRouter.post('/trips/:id/holds/:holdId/confirm', requireAuth, requireCorporateVerified, requireWomenOnlyEligibility, async (req: Request, res: Response) => {
   const tripId = parseInt(req.params.id, 10);
   const holdId = parseInt(req.params.holdId, 10);
   if (isNaN(tripId) || isNaN(holdId)) {

@@ -4,9 +4,11 @@ import { bookingRouter } from '../src/routes/booking.routes';
 import { pool } from '../src/db/pool';
 import jwt from 'jsonwebtoken';
 
-// Seat-booking routes require a corporate-verified user (Module 4); these suites test booking logic
-// for verified users. The gate itself is covered in tests/verification.test.ts.
+// Seat-booking routes run two Module 4 gates (corporate verification, women-only trips); these
+// suites test booking logic for a verified user on an open trip. The gates are covered in
+// tests/verification.test.ts and tests/womenOnly.test.ts.
 jest.mock('../src/services/corporateVerification', () => ({ isCorporateVerified: jest.fn().mockResolvedValue(true) }));
+jest.mock('../src/services/womenOnlyPolicy', () => ({ womenOnlyDecision: jest.fn().mockResolvedValue('open_trip') }));
 
 const app = express();
 app.use(express.json());
