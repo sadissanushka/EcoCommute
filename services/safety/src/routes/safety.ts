@@ -234,6 +234,72 @@ safetyRouter.get(
   })
 );
 
+// ---------------------------------------------------------------- Live fleet map
+
+/**
+ * GET /safety/admin/live-trips
+ * Company admin fleet view: every active trip of the admin's company with a fix inside the
+ * watchdog lookback window, positioned at the latest fix of its tracked stream (driver, or any
+ * participant on a driverless trip). `stale` marks streams silent for SIGNAL_LOST_SEC or longer.
+ */
+safetyRouter.get(
+  '/admin/live-trips',
+  requireRole('admin'),
+  wrap(async (_req, res) => {
+    const result = await pool.query(
+      `SELECT t.id, t.kind, t.status, t.shuttle_trip_id, du.full_name AS driver_name,
+              sr.name AS route_name, v.plate_no, st.arrive_at,
+              lf.user_id, u.full_name AS user_name, lf.lat, lf.lng, lf.speed_mps, lf.heading, lf.recorded_at,
+              floor(extract(epoch FROM now() - lf.recorded_at))::int AS silent_sec,
+              EXISTS (SELECT 1 FROM safety.route_boundaries rb WHERE rb.trip_id = t.id) AS has_corridor
+       FROM core.trips t
+       LEFT JOIN booking.shuttle_trips st ON st.id = t.shuttle_trip_id
+       LEFT JOIN booking.shuttle_routes sr ON sr.id = st.route_id
+       LEFT JOIN booking.vehicles v ON v.id = st.vehicle_id
+       LEFT JOIN core.users du ON du.id = t.driver_user_id
+       CROSS JOIN LATERAL (
+         SELECT tp.user_id, ST_Y(tp.geom) AS lat, ST_X(tp.geom) AS lng, tp.speed_mps, tp.heading, tp.recorded_at
+         FROM safety.tracking_points tp
+         WHERE tp.trip_id = t.id AND (t.driver_user_id IS NULL OR tp.user_id = t.driver_user_id)
+         ORDER BY tp.recorded_at DESC
+         LIMIT 1
+       ) lf
+       JOIN core.users u ON u.id = lf.user_id
+       WHERE t.company_id = $1
+         AND t.status NOT IN ('completed', 'cancelled')
+         AND COALESCE(st.status, 'scheduled') NOT IN ('completed', 'cancelled')
+         AND lf.recorded_at > now() - make_interval(mins => $2::int)
+       ORDER BY lf.recorded_at DESC`,
+      [currentUser(res).companyId, config.watchdogLookbackMin]
+    );
+    res.json({
+      signalLostSec: config.signalLostSec,
+      trips: result.rows.map((r) => ({
+        tripId: Number(r.id),
+        kind: r.kind,
+        status: r.status,
+        shuttleTripId: r.shuttle_trip_id === null ? null : Number(r.shuttle_trip_id),
+        routeName: r.route_name,
+        plateNo: r.plate_no,
+        driverName: r.driver_name,
+        plannedArrival: r.arrive_at,
+        hasCorridor: r.has_corridor,
+        position: {
+          userId: Number(r.user_id),
+          name: r.user_name,
+          lat: Number(r.lat),
+          lng: Number(r.lng),
+          speedMps: r.speed_mps,
+          heading: r.heading,
+          recordedAt: r.recorded_at,
+        },
+        silentSec: Math.max(0, r.silent_sec),
+        stale: r.silent_sec >= config.signalLostSec,
+      })),
+    });
+  })
+);
+
 // ---------------------------------------------------------------- Safety preferences
 
 const PreferencesSchema = z.object({
