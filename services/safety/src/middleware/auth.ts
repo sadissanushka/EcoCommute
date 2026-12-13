@@ -25,6 +25,12 @@ export function verifyJwtToken(token: string): AuthUser | null {
   }
 }
 
+/** Expiry (ms since epoch) of an already-verified JWT, or null when it carries no exp claim. */
+export function jwtExpiryMs(token: string): number | null {
+  const payload = jwt.decode(token) as { exp?: unknown } | null;
+  return payload && typeof payload.exp === 'number' ? payload.exp * 1000 : null;
+}
+
 export function authenticate(req: Request, res: Response, next: NextFunction) {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) {

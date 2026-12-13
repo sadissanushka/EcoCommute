@@ -1,6 +1,8 @@
 import http from 'http';
 import request from 'supertest';
 import { WebSocket } from 'ws';
+import jwt from 'jsonwebtoken';
+import { config } from '../src/config';
 import { app, server, wss } from '../src/server';
 import { pool } from '../src/db/pool';
 import { gpsBuffer } from '../src/websocket/gpsIngestion';
@@ -87,10 +89,35 @@ describe('Real-time tracking over WebSocket', () => {
     await pool.end();
   });
 
-  it('refuses the upgrade without a valid token', async () => {
+  const closeOf = (ws: WebSocket) =>
+    new Promise<{ code: number; reason: string }>((res) => ws.once('close', (code, reason) => res({ code, reason: reason.toString() })));
+
+  it('closes with 4401 (not an HTTP 401) for an invalid token, so clients can tell it from a network drop', async () => {
     const ws = new WebSocket(`ws://localhost:${port}/ws`, ['bearer.not-a-jwt']);
-    const err = await new Promise<Error>((res) => ws.once('error', res));
-    expect(err.message).toContain('401');
+    const closed = await closeOf(ws);
+    expect(closed.code).toBe(4401);
+    expect(closed.reason).toMatch(/invalid or expired/);
+  });
+
+  it('closes with 4401 for an already-expired token and without any credentials', async () => {
+    const expired = jwt.sign(
+      { sub: String(USERS.rider.id), userId: USERS.rider.id, email: USERS.rider.email, role: 'employee', companyId: 1, exp: Math.floor(Date.now() / 1000) - 60 },
+      config.jwtSecret
+    );
+    expect((await closeOf(new WebSocket(`ws://localhost:${port}/ws`, [`bearer.${expired}`]))).code).toBe(4401);
+    expect((await closeOf(new WebSocket(`ws://localhost:${port}/ws`))).code).toBe(4401);
+  });
+
+  it('closes an open session with 4401 when its token expires', async () => {
+    const shortLived = jwt.sign(
+      { sub: String(USERS.rider.id), userId: USERS.rider.id, email: USERS.rider.email, role: 'employee', companyId: 1 },
+      config.jwtSecret,
+      { expiresIn: 1 }
+    );
+    const c = await connect(shortLived);
+    c.send({ type: 'ping' });
+    expect((await c.next((m) => m.type === 'pong')).type).toBe('pong'); // usable while valid
+    expect(await c.closed()).toBe(4401);
   });
 
   it('closes with 4403 when a non-participant tries to join', async () => {

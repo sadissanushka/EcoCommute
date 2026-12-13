@@ -9,7 +9,7 @@ import { ticketRouter, redeemTicket } from './routes/ticket';
 import { otpRouter } from './routes/otp';
 import { sosRouter } from './routes/sos';
 import { safetyRouter } from './routes/safety';
-import { verifyJwtToken } from './middleware/auth';
+import { jwtExpiryMs, verifyJwtToken } from './middleware/auth';
 import { AuthUser } from './types';
 import { handleWebSocketMessage } from './websocket/handler';
 import { ConnectedSocket, roomManager } from './websocket/rooms';
@@ -41,26 +41,36 @@ export const server = http.createServer(app);
 /** RFC 6455 WebSocket server sharing the HTTP port; authenticated during the upgrade. */
 export const wss = new WebSocketServer({ noServer: true, maxPayload: config.maxPayloadBytes });
 
-function authenticateUpgrade(request: http.IncomingMessage): AuthUser | null {
+interface UpgradeAuth {
+  user: AuthUser;
+  /** When the presented JWT expires; null for single-use tickets (checked at redemption). */
+  expiresAtMs: number | null;
+}
+
+function authenticateUpgrade(request: http.IncomingMessage): UpgradeAuth | null {
   const parsed = new URL(request.url || '/', 'http://localhost');
   // 1. Single-use ticket (?ticket=...) from POST /safety/ticket
   const ticket = parsed.searchParams.get('ticket');
   if (ticket) {
     const t = redeemTicket(ticket);
-    if (t) return t.user;
+    if (t) return { user: t.user, expiresAtMs: null };
   }
   // 2. JWT in Sec-WebSocket-Protocol as "bearer.<jwt>" (browser-friendly, keeps JWT out of URLs)
   const protocols = request.headers['sec-websocket-protocol'];
   if (protocols) {
     for (const part of protocols.split(',').map((p) => p.trim())) {
       if (part.startsWith('bearer.')) {
-        const user = verifyJwtToken(part.substring(7));
-        if (user) return user;
+        const jwtToken = part.substring(7);
+        const user = verifyJwtToken(jwtToken);
+        if (user) return { user, expiresAtMs: jwtExpiryMs(jwtToken) };
       }
     }
   }
   return null;
 }
+
+/** setTimeout cannot wait longer than this (about 24.8 days). */
+const MAX_TIMER_MS = 2_147_483_647;
 
 server.on('upgrade', (request, socket, head) => {
   const pathname = new URL(request.url || '/', 'http://localhost').pathname;
@@ -70,15 +80,27 @@ server.on('upgrade', (request, socket, head) => {
     return;
   }
 
-  const user = authenticateUpgrade(request);
-  if (!user) {
-    socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
-    socket.destroy();
+  const auth = authenticateUpgrade(request);
+  if (!auth) {
+    // Complete the handshake and close with 4401 (protocol §6) instead of answering HTTP 401:
+    // browsers and React Native only report a refused upgrade as close 1006, which clients
+    // cannot tell apart from a network drop, so they would retry an expired token forever.
+    wss.handleUpgrade(request, socket, head, (ws) => ws.close(4401, 'Unauthorized: invalid or expired token'));
     return;
   }
+  const { user, expiresAtMs } = auth;
 
   wss.handleUpgrade(request, socket, head, (ws) => {
     const s = ws as ConnectedSocket;
+    // A session ends when its token does: close with 4401 so the client refreshes and rejoins.
+    if (expiresAtMs !== null) {
+      const expiry = setTimeout(
+        () => s.close(4401, 'Token expired'),
+        Math.min(MAX_TIMER_MS, Math.max(0, expiresAtMs - Date.now()))
+      );
+      expiry.unref();
+      s.once('close', () => clearTimeout(expiry));
+    }
     s.isAlive = true;
     s.user = user;
     s.rooms = new Set();
