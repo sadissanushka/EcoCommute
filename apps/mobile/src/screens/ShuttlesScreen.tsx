@@ -99,6 +99,17 @@ export const ShuttlesScreen = () => {
           <Text style={Typography.subtitle}>Module 2 — Fleet & Intelligent Seat Booking</Text>
         </View>
 
+        {user && !user.corporateVerified && (
+          <Card style={styles.verifyCard}>
+            <Text style={Typography.body}>Verify your corporate email to book a seat.</Text>
+            <Button
+              title="Verify now"
+              onPress={() => navigation.navigate('VerifyEmail')}
+              style={styles.verifyButton}
+            />
+          </Card>
+        )}
+
         {/* Confirmed Bookings Section */}
         {myBookings.length > 0 && (
           <View style={styles.activeBookingsContainer}>
@@ -202,6 +213,8 @@ const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: Colors.bgDark },
   container: { padding: Spacing.md },
   header: { marginBottom: Spacing.md },
+  verifyCard: { marginBottom: Spacing.md, borderColor: Colors.warning, borderWidth: 1 },
+  verifyButton: { marginTop: Spacing.sm },
   sectionHeader: { marginTop: Spacing.sm, marginBottom: Spacing.xs },
   tripHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 },
   routeName: { fontSize: 16, fontWeight: '700', color: Colors.textPrimary },

@@ -73,7 +73,10 @@ export const RegisterScreen = ({ navigation }: any) => {
         throw new Error('Invalid response structure received from authentication server.');
       }
 
-      // 3. Establish Authenticated Session & Persist to Secure Keystore
+      // 3. Establish Authenticated Session & Persist to Secure Keystore. New accounts are not
+      //    verified yet, so the app opens on the email OTP screen (safety-service sends the code).
+      const corporateVerified = user.corporateVerified ?? user.corporate_verified ?? false;
+      useAuthStore.getState().setVerifyAfterSignUp(!corporateVerified);
       await login(tokens, {
         id: user.id,
         email: user.email,
@@ -81,7 +84,7 @@ export const RegisterScreen = ({ navigation }: any) => {
         role: user.role,
         companyId: user.companyId ?? user.company_id ?? null,
         companyName: user.companyName ?? user.company_name ?? null,
-        corporateVerified: user.corporateVerified ?? user.corporate_verified ?? false,
+        corporateVerified,
       });
     } catch (err: any) {
       const parsed = parseApiError(err);
