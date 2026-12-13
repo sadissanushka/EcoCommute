@@ -435,6 +435,13 @@ CREATE TABLE IF NOT EXISTS safety.anomaly_log (
 CREATE INDEX IF NOT EXISTS idx_anomaly_log_trip_level ON safety.anomaly_log (trip_id, level);
 CREATE INDEX IF NOT EXISTS idx_anomaly_log_geom ON safety.anomaly_log USING GIST(geom);
 CREATE INDEX IF NOT EXISTS idx_anomaly_log_created ON safety.anomaly_log (created_at DESC);
+-- Trip watchdog levels (migration 202612131100__safety__watchdog_anomaly_levels.sql)
+ALTER TABLE safety.anomaly_log DROP CONSTRAINT IF EXISTS anomaly_log_level_check;
+ALTER TABLE safety.anomaly_log ADD CONSTRAINT anomaly_log_level_check CHECK (level IN (
+  'warning', 'admin_alert', 'auto_sos', 'stall', 'trip_end',
+  'signal_lost', 'signal_restored', 'overdue'
+));
+CREATE INDEX IF NOT EXISTS idx_tracking_points_recorded ON safety.tracking_points (recorded_at);
 
 CREATE TABLE IF NOT EXISTS safety.verified_users (
   user_id BIGINT PRIMARY KEY REFERENCES core.users(id) ON DELETE CASCADE,
