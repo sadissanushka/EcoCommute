@@ -7,7 +7,7 @@ import { Text } from 'react-native';
 import { useAuthStore } from '../store/authStore';
 import { Colors } from '../theme';
 import { Loader } from '../components/Loader';
-import { AuthStackParamList, MainTabParamList } from './types';
+import { AuthStackParamList, MainStackParamList, MainTabParamList } from './types';
 
 import { LoginScreen } from '../screens/LoginScreen';
 import { RegisterScreen } from '../screens/RegisterScreen';
@@ -16,9 +16,11 @@ import { ShuttlesScreen } from '../screens/ShuttlesScreen';
 import { WalletScreen } from '../screens/WalletScreen';
 import { SafetyScreen } from '../screens/SafetyScreen';
 import { ProfileScreen } from '../screens/ProfileScreen';
+import { VerifyEmailScreen } from '../screens/VerifyEmailScreen';
 
 const AuthStack = createStackNavigator<AuthStackParamList>();
 const Tab = createBottomTabNavigator<MainTabParamList>();
+const MainStack = createStackNavigator<MainStackParamList>();
 
 const AuthNavigator = () => {
   return (
@@ -34,7 +36,7 @@ const AuthNavigator = () => {
   );
 };
 
-const MainNavigator = () => {
+const MainTabs = () => {
   return (
     <Tab.Navigator
       screenOptions={({ route }) => ({
@@ -69,6 +71,29 @@ const MainNavigator = () => {
       <Tab.Screen name="Safety" component={SafetyScreen} />
       <Tab.Screen name="Profile" component={ProfileScreen} />
     </Tab.Navigator>
+  );
+};
+
+const MainNavigator = () => {
+  return (
+    <MainStack.Navigator
+      screenOptions={{
+        headerShown: false,
+        cardStyle: { backgroundColor: Colors.bgDark },
+      }}
+    >
+      <MainStack.Screen name="Tabs" component={MainTabs} />
+      <MainStack.Screen
+        name="VerifyEmail"
+        component={VerifyEmailScreen}
+        options={{
+          headerShown: true,
+          title: 'Email verification',
+          headerStyle: { backgroundColor: Colors.bgCard },
+          headerTintColor: Colors.textPrimary,
+        }}
+      />
+    </MainStack.Navigator>
   );
 };
 
