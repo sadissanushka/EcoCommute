@@ -30,13 +30,43 @@ export interface Anomaly {
   shuttleTripId: number | null;
   userId: number | null;
   userName: string | null;
-  level: 'warning' | 'admin_alert' | 'auto_sos' | 'stall' | 'trip_end';
+  level: 'warning' | 'admin_alert' | 'auto_sos' | 'stall' | 'trip_end' | 'signal_lost' | 'signal_restored' | 'overdue';
   distanceM: number | null;
   lat: number | null;
   lng: number | null;
   details: Record<string, unknown> | null;
   createdAt: string;
 }
+
+export interface LiveTrip {
+  tripId: number;
+  kind: 'carpool' | 'shuttle';
+  status: string;
+  shuttleTripId: number | null;
+  routeName: string | null;
+  plateNo: string | null;
+  driverName: string | null;
+  plannedArrival: string | null;
+  hasCorridor: boolean;
+  position: {
+    userId: number;
+    name: string;
+    lat: number;
+    lng: number;
+    speedMps: number | null;
+    heading: number | null;
+    recordedAt: string;
+  };
+  silentSec: number;
+  stale: boolean;
+}
+
+export interface LatLng {
+  lat: number;
+  lng: number;
+}
+
+export class NotFoundError extends Error {}
 
 const SESSION_KEY = 'ec-safety-admin';
 
@@ -81,7 +111,9 @@ async function call<T>(path: string, token: string | null, init: RequestInit = {
   }
   const body = await res.json().catch(() => ({}));
   if (res.status === 401 && token) throw new SessionExpiredError('Your session expired. Sign in again.');
-  if (!res.ok) throw new Error(body?.error?.message || body?.message || `Request failed (${res.status})`);
+  const message = body?.error?.message || body?.message || `Request failed (${res.status})`;
+  if (res.status === 404) throw new NotFoundError(message);
+  if (!res.ok) throw new Error(message);
   return body as T;
 }
 
@@ -107,6 +139,16 @@ export const safetyAdminApi = {
   anomalies: (token: string, level?: string) =>
     call<{ anomalies: Anomaly[] }>(`/safety/anomalies?limit=100${level ? `&level=${level}` : ''}`, token).then(
       (r) => r.anomalies
+    ),
+  liveTrips: (token: string) => call<{ trips: LiveTrip[] }>('/safety/admin/live-trips', token).then((r) => r.trips),
+  /** Planned corridor of a core trip; null when none has been published. */
+  corridor: (token: string, tripId: number) =>
+    call<{ coordinates: LatLng[] }>(`/safety/corridor/${tripId}`, token).then(
+      (r) => r.coordinates,
+      (err) => {
+        if (err instanceof NotFoundError) return null;
+        throw err;
+      }
     ),
   acknowledge: (token: string, id: number) => call(`/safety/sos/${id}/ack`, token, { method: 'POST' }),
   resolve: (token: string, id: number, note: string) =>

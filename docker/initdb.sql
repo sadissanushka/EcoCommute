@@ -435,6 +435,13 @@ CREATE TABLE IF NOT EXISTS safety.anomaly_log (
 CREATE INDEX IF NOT EXISTS idx_anomaly_log_trip_level ON safety.anomaly_log (trip_id, level);
 CREATE INDEX IF NOT EXISTS idx_anomaly_log_geom ON safety.anomaly_log USING GIST(geom);
 CREATE INDEX IF NOT EXISTS idx_anomaly_log_created ON safety.anomaly_log (created_at DESC);
+-- Trip watchdog levels (migration 202612131100__safety__watchdog_anomaly_levels.sql)
+ALTER TABLE safety.anomaly_log DROP CONSTRAINT IF EXISTS anomaly_log_level_check;
+ALTER TABLE safety.anomaly_log ADD CONSTRAINT anomaly_log_level_check CHECK (level IN (
+  'warning', 'admin_alert', 'auto_sos', 'stall', 'trip_end',
+  'signal_lost', 'signal_restored', 'overdue'
+));
+CREATE INDEX IF NOT EXISTS idx_tracking_points_recorded ON safety.tracking_points (recorded_at);
 
 CREATE TABLE IF NOT EXISTS safety.verified_users (
   user_id BIGINT PRIMARY KEY REFERENCES core.users(id) ON DELETE CASCADE,
@@ -463,4 +470,15 @@ CREATE TABLE IF NOT EXISTS safety.safety_preferences (
   emergency_contact_phone TEXT,
   emergency_contact_email TEXT,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- Opt-in trip sharing with the emergency contact (migration 202612131200__safety__trip_contact_notifications.sql)
+ALTER TABLE safety.safety_preferences
+  ADD COLUMN IF NOT EXISTS share_trips_with_contact BOOLEAN NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS safety.trip_contact_notifications (
+  trip_id BIGINT NOT NULL REFERENCES core.trips(id) ON DELETE CASCADE,
+  user_id BIGINT NOT NULL REFERENCES core.users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('start', 'end')),
+  contact_email TEXT NOT NULL,
+  sent_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (trip_id, user_id, kind)
 );

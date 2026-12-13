@@ -187,7 +187,9 @@ safetyRouter.get(
 
 const AnomalyQuery = z.object({
   tripId: z.coerce.number().int().positive().optional(),
-  level: z.enum(['warning', 'admin_alert', 'auto_sos', 'stall', 'trip_end']).optional(),
+  level: z
+    .enum(['warning', 'admin_alert', 'auto_sos', 'stall', 'trip_end', 'signal_lost', 'signal_restored', 'overdue'])
+    .optional(),
   limit: z.coerce.number().int().min(1).max(500).default(100),
 });
 
@@ -232,6 +234,72 @@ safetyRouter.get(
   })
 );
 
+// ---------------------------------------------------------------- Live fleet map
+
+/**
+ * GET /safety/admin/live-trips
+ * Company admin fleet view: every active trip of the admin's company with a fix inside the
+ * watchdog lookback window, positioned at the latest fix of its tracked stream (driver, or any
+ * participant on a driverless trip). `stale` marks streams silent for SIGNAL_LOST_SEC or longer.
+ */
+safetyRouter.get(
+  '/admin/live-trips',
+  requireRole('admin'),
+  wrap(async (_req, res) => {
+    const result = await pool.query(
+      `SELECT t.id, t.kind, t.status, t.shuttle_trip_id, du.full_name AS driver_name,
+              sr.name AS route_name, v.plate_no, st.arrive_at,
+              lf.user_id, u.full_name AS user_name, lf.lat, lf.lng, lf.speed_mps, lf.heading, lf.recorded_at,
+              floor(extract(epoch FROM now() - lf.recorded_at))::int AS silent_sec,
+              EXISTS (SELECT 1 FROM safety.route_boundaries rb WHERE rb.trip_id = t.id) AS has_corridor
+       FROM core.trips t
+       LEFT JOIN booking.shuttle_trips st ON st.id = t.shuttle_trip_id
+       LEFT JOIN booking.shuttle_routes sr ON sr.id = st.route_id
+       LEFT JOIN booking.vehicles v ON v.id = st.vehicle_id
+       LEFT JOIN core.users du ON du.id = t.driver_user_id
+       CROSS JOIN LATERAL (
+         SELECT tp.user_id, ST_Y(tp.geom) AS lat, ST_X(tp.geom) AS lng, tp.speed_mps, tp.heading, tp.recorded_at
+         FROM safety.tracking_points tp
+         WHERE tp.trip_id = t.id AND (t.driver_user_id IS NULL OR tp.user_id = t.driver_user_id)
+         ORDER BY tp.recorded_at DESC
+         LIMIT 1
+       ) lf
+       JOIN core.users u ON u.id = lf.user_id
+       WHERE t.company_id = $1
+         AND t.status NOT IN ('completed', 'cancelled')
+         AND COALESCE(st.status, 'scheduled') NOT IN ('completed', 'cancelled')
+         AND lf.recorded_at > now() - make_interval(mins => $2::int)
+       ORDER BY lf.recorded_at DESC`,
+      [currentUser(res).companyId, config.watchdogLookbackMin]
+    );
+    res.json({
+      signalLostSec: config.signalLostSec,
+      trips: result.rows.map((r) => ({
+        tripId: Number(r.id),
+        kind: r.kind,
+        status: r.status,
+        shuttleTripId: r.shuttle_trip_id === null ? null : Number(r.shuttle_trip_id),
+        routeName: r.route_name,
+        plateNo: r.plate_no,
+        driverName: r.driver_name,
+        plannedArrival: r.arrive_at,
+        hasCorridor: r.has_corridor,
+        position: {
+          userId: Number(r.user_id),
+          name: r.user_name,
+          lat: Number(r.lat),
+          lng: Number(r.lng),
+          speedMps: r.speed_mps,
+          heading: r.heading,
+          recordedAt: r.recorded_at,
+        },
+        silentSec: Math.max(0, r.silent_sec),
+        stale: r.silent_sec >= config.signalLostSec,
+      })),
+    });
+  })
+);
+
 // ---------------------------------------------------------------- Safety preferences
 
 const PreferencesSchema = z.object({
@@ -244,6 +312,8 @@ const PreferencesSchema = z.object({
     .nullable()
     .optional(),
   emergencyContactEmail: z.string().trim().toLowerCase().email().nullable().optional(),
+  /** Opt-in: email the contact when a trip starts and completes. Omitted = keep the stored value. */
+  shareTripsWithContact: z.boolean().optional(),
 });
 
 function mapPrefs(row: any | undefined) {
@@ -252,6 +322,7 @@ function mapPrefs(row: any | undefined) {
     emergencyContactName: row?.emergency_contact_name ?? null,
     emergencyContactPhone: row?.emergency_contact_phone ?? null,
     emergencyContactEmail: row?.emergency_contact_email ?? null,
+    shareTripsWithContact: row?.share_trips_with_contact ?? false,
     updatedAt: row?.updated_at ?? null,
   };
 }
@@ -295,18 +366,34 @@ safetyRouter.put(
       }
     }
 
+    if (p.shareTripsWithContact && !p.emergencyContactEmail) {
+      return res.status(400).json({
+        error: 'CONTACT_EMAIL_REQUIRED',
+        message: 'Add an emergency contact email to share your trips with them',
+      });
+    }
+
     const result = await pool.query(
       `INSERT INTO safety.safety_preferences
-         (user_id, women_only, emergency_contact_name, emergency_contact_phone, emergency_contact_email, updated_at)
-       VALUES ($1, $2, $3, $4, $5, now())
+         (user_id, women_only, emergency_contact_name, emergency_contact_phone, emergency_contact_email,
+          share_trips_with_contact, updated_at)
+       VALUES ($1, $2, $3, $4, $5, COALESCE($6, false), now())
        ON CONFLICT (user_id) DO UPDATE SET
          women_only = EXCLUDED.women_only,
          emergency_contact_name = EXCLUDED.emergency_contact_name,
          emergency_contact_phone = EXCLUDED.emergency_contact_phone,
          emergency_contact_email = EXCLUDED.emergency_contact_email,
+         share_trips_with_contact = COALESCE($6, safety.safety_preferences.share_trips_with_contact),
          updated_at = now()
        RETURNING *`,
-      [user.id, p.womenOnly, p.emergencyContactName || null, p.emergencyContactPhone || null, p.emergencyContactEmail || null]
+      [
+        user.id,
+        p.womenOnly,
+        p.emergencyContactName || null,
+        p.emergencyContactPhone || null,
+        p.emergencyContactEmail || null,
+        p.shareTripsWithContact ?? null,
+      ]
     );
     res.json(mapPrefs(result.rows[0]));
   })

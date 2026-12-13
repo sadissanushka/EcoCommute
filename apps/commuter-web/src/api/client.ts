@@ -304,6 +304,8 @@ export interface SafetyPreferences {
   emergencyContactName: string | null;
   emergencyContactPhone: string | null;
   emergencyContactEmail: string | null;
+  /** Opt-in: the contact is emailed when a tracked trip starts and when it is completed. */
+  shareTripsWithContact?: boolean;
   updatedAt?: string | null;
   corporateVerified?: boolean;
   womenOnlyEligible?: boolean;

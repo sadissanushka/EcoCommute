@@ -11,6 +11,7 @@ import { CoreTrip, canAccessTrip, getTrip, resolveShuttleTrip } from '../service
 import { getCorridor } from '../services/corridorService';
 import { processFix } from '../services/anomalyService';
 import { sosService } from '../services/sosService';
+import { onTrackedFix } from '../services/tripNotifier';
 
 /** Trips a socket has been authorised for, kept on the socket so later messages skip the DB. */
 const authorisedTrips = new WeakMap<ConnectedSocket, Map<number, CoreTrip>>();
@@ -78,6 +79,7 @@ function handleLocation(ws: ConnectedSocket, raw: unknown) {
     tripId, userId: ws.user.id, lat, lng, speedMps: speed, heading, accuracyM: accuracy, recordedAt,
   });
   if (!accepted) return sendError(ws, 'LOW_ACCURACY', 'Fix discarded: accuracy worse than 100 m');
+  onTrackedFix(trip, ws.user); // opt-in "trip started" email to the emergency contact, once per trip
 
   roomManager.updateParticipantLocation(tripId, ws.user.id, ws.user.role, {
     lat, lng, speed, heading, accuracy, recordedAt,

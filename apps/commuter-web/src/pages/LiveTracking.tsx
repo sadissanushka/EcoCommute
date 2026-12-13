@@ -356,6 +356,20 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
               }));
             } else if (msg.level === 'stall_cleared') {
               setTelemetry((prev) => ({ ...prev, isDeviated: prev.distanceMeters > 0, anomalyMessage: null }));
+            } else if (msg.level === 'signal_lost') {
+              setTelemetry((prev) => ({
+                ...prev,
+                isDeviated: true,
+                anomalyMessage: `No GPS from the vehicle for ${Math.round(msg.silentSec / 60)} min · safety team notified`,
+              }));
+            } else if (msg.level === 'signal_restored') {
+              setTelemetry((prev) => ({ ...prev, isDeviated: prev.distanceMeters > 0, anomalyMessage: null }));
+            } else if (msg.level === 'overdue') {
+              setTelemetry((prev) => ({
+                ...prev,
+                isDeviated: true,
+                anomalyMessage: `Trip is ${msg.overdueMin} min past its planned arrival · safety team notified`,
+              }));
             }
           }
 

@@ -37,6 +37,12 @@ export const config = {
   tripEndRadiusM: 150,             // distance from corridor terminus that counts as "arrived"
   tripEndDwellSec: 60,             // stationary time at the terminus before closing the trip
 
+  // Trip watchdog (signal lost / overdue), evaluated on a periodic sweep over real tracking rows
+  signalLostSec: int(process.env.SIGNAL_LOST_SEC, 120),      // tracked stream silent this long -> signal_lost
+  overdueGraceMin: int(process.env.OVERDUE_GRACE_MIN, 15),    // minutes past planned arrival -> overdue
+  watchdogLookbackMin: int(process.env.WATCHDOG_LOOKBACK_MIN, 360), // only trips tracked this recently
+  watchdogIntervalMs: int(process.env.WATCHDOG_INTERVAL_MS, 30000),
+
   // Location data retention (proposal: "defined retention")
   trackingRetentionDays: int(process.env.TRACKING_RETENTION_DAYS, 30),
   retentionSweepIntervalMs: 60 * 60 * 1000,

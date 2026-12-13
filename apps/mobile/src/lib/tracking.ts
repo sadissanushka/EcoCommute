@@ -152,6 +152,12 @@ export function describeAlert(msg: { type: string; [k: string]: unknown } | null
           return `Vehicle stationary for ${m('stationarySec')} s`;
         case 'stall_cleared':
           return 'Vehicle moving again';
+        case 'signal_lost':
+          return `No GPS from the vehicle for ${m('silentSec')} s: safety coordinators alerted`;
+        case 'signal_restored':
+          return 'Vehicle GPS signal restored';
+        case 'overdue':
+          return `Trip is ${m('overdueMin')} min past its planned arrival: safety coordinators alerted`;
         default:
           return `Route status: ${String(msg.level)}`;
       }
