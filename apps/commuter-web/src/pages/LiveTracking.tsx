@@ -23,6 +23,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
   const [corridorStatus, setCorridorStatus] = useState<'unknown' | 'published' | 'unpublished'>('unknown');
   const [tripEnded, setTripEnded] = useState<boolean>(false);
   const [accessDenied, setAccessDenied] = useState<boolean>(false);
+  const [sessionExpired, setSessionExpired] = useState<boolean>(false);
   const [sosError, setSosError] = useState<string | null>(null);
   const [myBookings, setMyBookings] = useState<MyBooking[]>([]);
   const [tripDetails, setTripDetails] = useState<ShuttleTrip | null>(null);
@@ -279,7 +280,6 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
   // Connect to Module 4 Safety WebSocket server
   useEffect(() => {
     if (!activeTripId) return;
-    const token = getAccessToken();
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsHost =
       window.location.port === '5173'
@@ -287,124 +287,154 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
         : window.location.host;
     const wsUrl = `${protocol}//${wsHost}/ws`;
 
-    let ws: WebSocket;
-    try {
-      ws = new WebSocket(wsUrl, token ? [`bearer.${token}`] : undefined);
-      wsRef.current = ws;
+    // Reconnect after drops (network blip, server restart) with backoff (protocol §5);
+    // stop on refusals (4403/4404), a normal close (1000) or an expired session (4401).
+    let stopped = false;
+    let attempt = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearKeepalive = () => {
+      if (keepaliveTimerRef.current) clearInterval(keepaliveTimerRef.current);
+      keepaliveTimerRef.current = null;
+    };
 
-      ws.onopen = () => {
-        setWsConnected(true);
-        setAccessDenied(false);
-        // Send join room RFC 6455 message
-        ws.send(
-          JSON.stringify({
-            v: 1,
-            type: 'join',
-            shuttleTripId: activeTripId,
-          })
-        );
+    const connect = () => {
+      // Re-read on every attempt: the stored token may have changed since the page opened.
+      const token = getAccessToken();
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(wsUrl, token ? [`bearer.${token}`] : undefined);
+        wsRef.current = ws;
 
-        // Ping keepalive every 25s
-        keepaliveTimerRef.current = setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ v: 1, type: 'ping' }));
-          }
-        }, 25000);
-      };
+        ws.onopen = () => {
+          setWsConnected(true);
+          setAccessDenied(false);
+          // Send join room RFC 6455 message
+          ws.send(
+            JSON.stringify({
+              v: 1,
+              type: 'join',
+              shuttleTripId: activeTripId,
+            })
+          );
 
-      ws.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(event.data);
-
-          if (msg.type === 'joined') {
-            coreTripIdRef.current = msg.tripId;
-            setCoreTripId(msg.tripId);
-            setParticipantsCount(Array.isArray(msg.participants) ? msg.participants.length : 0);
-            setTripEnded(msg.tripStatus === 'completed');
-            setCorridorStatus(msg.corridorStatus === 'published' ? 'published' : 'unpublished');
-            if (Array.isArray(msg.corridor) && msg.corridor.length >= 2) {
-              setSmoothCorridor(msg.corridor);
+          // Ping keepalive every 25s
+          clearKeepalive();
+          keepaliveTimerRef.current = setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ v: 1, type: 'ping' }));
             }
-          }
+          }, 25000);
+        };
 
-          if (msg.type === 'location' && msg.isDriver) {
-            setVehicleLocation({ lat: msg.lat, lng: msg.lng });
-            if (typeof msg.speed === 'number') {
-              setTelemetry((prev) => ({ ...prev, speedKmh: Math.round(msg.speed * 3.6) }));
+        ws.onmessage = (event) => {
+          try {
+            const msg = JSON.parse(event.data);
+
+            if (msg.type === 'joined') {
+              attempt = 0;
+              setSessionExpired(false);
+              coreTripIdRef.current = msg.tripId;
+              setCoreTripId(msg.tripId);
+              setParticipantsCount(Array.isArray(msg.participants) ? msg.participants.length : 0);
+              setTripEnded(msg.tripStatus === 'completed');
+              setCorridorStatus(msg.corridorStatus === 'published' ? 'published' : 'unpublished');
+              if (Array.isArray(msg.corridor) && msg.corridor.length >= 2) {
+                setSmoothCorridor(msg.corridor);
+              }
             }
-          }
 
-          if (msg.type === 'anomaly') {
-            if (['warning', 'admin_alert', 'auto_sos'].includes(msg.level)) {
-              const d = Math.round(msg.distanceM);
-              setTelemetry((prev) => ({
-                ...prev,
-                isDeviated: true,
-                distanceMeters: d,
-                anomalyMessage:
-                  msg.level === 'warning'
-                    ? `Vehicle is ${d} m off the planned route`
-                    : `Vehicle is ${d} m off route · company safety team alerted`,
-              }));
-            } else if (msg.level === 'normal') {
-              setTelemetry((prev) => ({ ...prev, isDeviated: false, distanceMeters: 0, anomalyMessage: null }));
-            } else if (msg.level === 'stall') {
-              setTelemetry((prev) => ({
-                ...prev,
-                isDeviated: true,
-                anomalyMessage: `Vehicle stationary for ${Math.round(msg.stationarySec / 60)} min · safety team notified`,
-              }));
-            } else if (msg.level === 'stall_cleared') {
-              setTelemetry((prev) => ({ ...prev, isDeviated: prev.distanceMeters > 0, anomalyMessage: null }));
-            } else if (msg.level === 'signal_lost') {
-              setTelemetry((prev) => ({
-                ...prev,
-                isDeviated: true,
-                anomalyMessage: `No GPS from the vehicle for ${Math.round(msg.silentSec / 60)} min · safety team notified`,
-              }));
-            } else if (msg.level === 'signal_restored') {
-              setTelemetry((prev) => ({ ...prev, isDeviated: prev.distanceMeters > 0, anomalyMessage: null }));
-            } else if (msg.level === 'overdue') {
-              setTelemetry((prev) => ({
-                ...prev,
-                isDeviated: true,
-                anomalyMessage: `Trip is ${msg.overdueMin} min past its planned arrival · safety team notified`,
-              }));
+            if (msg.type === 'location' && msg.isDriver) {
+              setVehicleLocation({ lat: msg.lat, lng: msg.lng });
+              if (typeof msg.speed === 'number') {
+                setTelemetry((prev) => ({ ...prev, speedKmh: Math.round(msg.speed * 3.6) }));
+              }
             }
-          }
 
-          if (msg.type === 'trip_end') {
-            setTripEnded(true);
-            setTelemetry((prev) => ({ ...prev, isDeviated: false, anomalyMessage: null }));
-          }
+            if (msg.type === 'anomaly') {
+              if (['warning', 'admin_alert', 'auto_sos'].includes(msg.level)) {
+                const d = Math.round(msg.distanceM);
+                setTelemetry((prev) => ({
+                  ...prev,
+                  isDeviated: true,
+                  distanceMeters: d,
+                  anomalyMessage:
+                    msg.level === 'warning'
+                      ? `Vehicle is ${d} m off the planned route`
+                      : `Vehicle is ${d} m off route · company safety team alerted`,
+                }));
+              } else if (msg.level === 'normal') {
+                setTelemetry((prev) => ({ ...prev, isDeviated: false, distanceMeters: 0, anomalyMessage: null }));
+              } else if (msg.level === 'stall') {
+                setTelemetry((prev) => ({
+                  ...prev,
+                  isDeviated: true,
+                  anomalyMessage: `Vehicle stationary for ${Math.round(msg.stationarySec / 60)} min · safety team notified`,
+                }));
+              } else if (msg.level === 'stall_cleared') {
+                setTelemetry((prev) => ({ ...prev, isDeviated: prev.distanceMeters > 0, anomalyMessage: null }));
+              } else if (msg.level === 'signal_lost') {
+                setTelemetry((prev) => ({
+                  ...prev,
+                  isDeviated: true,
+                  anomalyMessage: `No GPS from the vehicle for ${Math.round(msg.silentSec / 60)} min · safety team notified`,
+                }));
+              } else if (msg.level === 'signal_restored') {
+                setTelemetry((prev) => ({ ...prev, isDeviated: prev.distanceMeters > 0, anomalyMessage: null }));
+              } else if (msg.level === 'overdue') {
+                setTelemetry((prev) => ({
+                  ...prev,
+                  isDeviated: true,
+                  anomalyMessage: `Trip is ${msg.overdueMin} min past its planned arrival · safety team notified`,
+                }));
+              }
+            }
 
-          if (msg.type === 'sos') {
-            setSosStatus('active');
-          }
+            if (msg.type === 'trip_end') {
+              setTripEnded(true);
+              setTelemetry((prev) => ({ ...prev, isDeviated: false, anomalyMessage: null }));
+            }
 
-          if (msg.type === 'sos_status' && msg.status === 'resolved') {
-            setSosStatus('idle');
-          }
-        } catch {
-          // Payload parsing error
-        }
-      };
+            if (msg.type === 'sos') {
+              setSosStatus('active');
+            }
 
-      ws.onclose = (event) => {
+            if (msg.type === 'sos_status' && msg.status === 'resolved') {
+              setSosStatus('idle');
+            }
+          } catch {
+            // Payload parsing error
+          }
+        };
+
+        ws.onclose = (event) => {
+          setWsConnected(false);
+          clearKeepalive();
+          if (stopped || wsRef.current !== ws) return;
+          if (event.code === 4403) setAccessDenied(true);
+          if (event.code === 4401) setSessionExpired(true);
+          if ([1000, 4401, 4403, 4404].includes(event.code)) return;
+          // min(30 s, 1 s x 2^attempt) + up to 1 s jitter so reconnecting clients spread out
+          const delay = Math.min(30000, 1000 * 2 ** attempt) + Math.floor(Math.random() * 1000);
+          attempt += 1;
+          retryTimer = setTimeout(connect, delay);
+        };
+
+        ws.onerror = () => {
+          setWsConnected(false);
+        };
+      } catch {
         setWsConnected(false);
-        if (event.code === 4403) setAccessDenied(true);
-      };
+      }
+    };
 
-      ws.onerror = () => {
-        setWsConnected(false);
-      };
-    } catch {
-      setWsConnected(false);
-    }
+    connect();
 
     return () => {
-      if (keepaliveTimerRef.current) clearInterval(keepaliveTimerRef.current);
+      stopped = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      clearKeepalive();
       if (wsRef.current) wsRef.current.close();
+      wsRef.current = null;
       coreTripIdRef.current = null;
       setCoreTripId(null);
     };
@@ -491,7 +521,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
                 </span>
               </div>
               <div className="text-[10px] text-on-surface-variant flex items-center gap-2">
-                <span>{!activeTripId ? 'Book a shuttle to enable live tracking' : accessDenied ? 'Live tracking is only available on trips you have booked' : wsConnected ? 'Live tracking connected' : 'Connecting…'}</span>
+                <span>{!activeTripId ? 'Book a shuttle to enable live tracking' : accessDenied ? 'Live tracking is only available on trips you have booked' : sessionExpired ? 'Your session expired: sign in again to resume live tracking' : wsConnected ? 'Live tracking connected' : 'Connecting…'}</span>
                 {participantsCount > 0 && <span>· {participantsCount} in room</span>}
               </div>
             </div>

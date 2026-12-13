@@ -1,10 +1,10 @@
 import { PermissionsAndroid, Platform } from 'react-native';
 import Geolocation from '@react-native-community/geolocation';
 import { create } from 'zustand';
-import { API_CONFIG } from '../api/client';
+import { API_CONFIG, refreshAccessToken } from '../api/client';
 import { useAuthStore } from '../store/authStore';
 import { GpsFix, MyBooking, fixFromPosition, safetyWsUrl } from '../lib/tracking';
-import { SafetyServerMessage, SafetySocket, SocketStatus } from './safetySocket';
+import { RefreshResult, SafetyServerMessage, SafetySocket, SocketStatus } from './safetySocket';
 
 /**
  * Foreground live trip tracking (Module 4). While the app is open on a trip, GPS fixes from the
@@ -48,6 +48,22 @@ export function setSafetyWsUrl(url: string | null): void {
 
 let socket: SafetySocket | null = null;
 let watchId: number | null = null;
+
+/**
+ * Token refresh for the socket's 4401. A refused refresh (4xx from /auth/refresh, or no refresh
+ * token) ends the session exactly like a REST 401 does; a network failure is retried later.
+ */
+async function refreshForSocket(): Promise<RefreshResult> {
+  try {
+    await refreshAccessToken();
+    return 'refreshed';
+  } catch (err: any) {
+    const status = err?.response?.status;
+    if (status === undefined && useAuthStore.getState().refreshToken) return 'unavailable';
+    await useAuthStore.getState().logout();
+    return 'expired';
+  }
+}
 
 const ALERT_TYPES = new Set(['anomaly', 'admin_alert', 'sos', 'sos_status', 'trip_end', 'error']);
 
@@ -119,7 +135,7 @@ export async function startTracking(booking: MyBooking): Promise<boolean> {
         if (ALERT_TYPES.has(message.type)) useTrackingStore.setState({ lastAlert: message });
       },
     },
-    { WebSocketImpl: WebSocket as any }
+    { WebSocketImpl: WebSocket as any, refreshToken: refreshForSocket }
   );
   socket.start();
   startGps();

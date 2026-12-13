@@ -254,9 +254,17 @@ export default function SafetyCenterPage() {
         if (refreshTimer.current) clearTimeout(refreshTimer.current);
         refreshTimer.current = setTimeout(() => refresh(), 400);
       };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         setWsState('offline');
-        if (!stopped) retry = setTimeout(connect, 5000); // reconnect after network drop or restart
+        if (stopped) return;
+        // 4401: the admin's access token expired (15 min TTL). Retrying with it can never succeed,
+        // so end the session and ask for a fresh sign-in instead of looping every 5 s.
+        if (ev.code === 4401) {
+          stopped = true;
+          signOut('Your session expired. Sign in again to keep receiving live alerts.');
+          return;
+        }
+        retry = setTimeout(connect, 5000); // reconnect after network drop or restart
       };
     };
     connect();
@@ -266,7 +274,7 @@ export default function SafetyCenterPage() {
       if (retry) clearTimeout(retry);
       ws?.close();
     };
-  }, [session, refresh]);
+  }, [session, refresh, signOut]);
 
   const acknowledge = async (id: number) => {
     if (!session) return;
