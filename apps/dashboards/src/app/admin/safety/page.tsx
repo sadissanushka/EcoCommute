@@ -2,9 +2,12 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ShieldAlert, Siren, MapPin, CheckCircle2, Radio, LogOut, RefreshCw } from 'lucide-react';
+import { SafetyMap } from '@/components/SafetyMap';
 import {
   AdminSession,
   Anomaly,
+  LatLng,
+  LiveTrip,
   SessionExpiredError,
   SosEvent,
   clearSession,
@@ -15,9 +18,13 @@ import {
 } from '@/lib/safetyClient';
 
 /**
- * Safety Center (Module 4 admin alert panel): live SOS queue with acknowledge/resolve,
- * detector anomaly log, and a WebSocket feed of alerts for the admin's company.
+ * Safety Center (Module 4 admin alert panel): fleet map of tracked trips and incidents, live SOS
+ * queue with acknowledge/resolve, detector anomaly log, and a WebSocket feed of alerts for the
+ * admin's company.
  */
+
+/** Positions on the fleet map are re-read from safety-service this often (real fixes, no interpolation). */
+const LIVE_TRIPS_POLL_MS = 15000;
 
 const LEVEL_LABEL: Record<Anomaly['level'], string> = {
   warning: 'Route warning',
@@ -135,6 +142,10 @@ export default function SafetyCenterPage() {
   const [ready, setReady] = useState(false);
   const [sos, setSos] = useState<SosEvent[]>([]);
   const [anomalies, setAnomalies] = useState<Anomaly[]>([]);
+  const [liveTrips, setLiveTrips] = useState<LiveTrip[]>([]);
+  const [selectedTrip, setSelectedTrip] = useState<number | null>(null);
+  const [corridor, setCorridor] = useState<LatLng[] | null>(null);
+  const [corridorNote, setCorridorNote] = useState<string | null>(null);
   const [levelFilter, setLevelFilter] = useState<string>('');
   const [feed, setFeed] = useState<FeedItem[]>([]);
   const [wsState, setWsState] = useState<'connecting' | 'live' | 'offline'>('offline');
@@ -154,6 +165,8 @@ export default function SafetyCenterPage() {
     setSession(null);
     setSos([]);
     setAnomalies([]);
+    setLiveTrips([]);
+    setSelectedTrip(null);
     setFeed([]);
     setError(reason ?? null);
   }, []);
@@ -170,12 +183,14 @@ export default function SafetyCenterPage() {
     if (!session) return;
     setLoading(true);
     try {
-      const [events, logs] = await Promise.all([
+      const [events, logs, trips] = await Promise.all([
         safetyAdminApi.activeSos(session.token),
         safetyAdminApi.anomalies(session.token, levelFilter || undefined),
+        safetyAdminApi.liveTrips(session.token),
       ]);
       setSos(events);
       setAnomalies(logs);
+      setLiveTrips(trips);
       setError(null);
     } catch (err) {
       handleError(err);
@@ -187,6 +202,36 @@ export default function SafetyCenterPage() {
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  // Fleet positions: admins are not in trip rooms, so the map re-reads the latest stored fixes.
+  useEffect(() => {
+    if (!session) return;
+    const t = setInterval(() => {
+      safetyAdminApi.liveTrips(session.token).then(setLiveTrips).catch(handleError);
+    }, LIVE_TRIPS_POLL_MS);
+    return () => clearInterval(t);
+  }, [session, handleError]);
+
+  // Planned corridor of the selected trip
+  useEffect(() => {
+    if (!session || selectedTrip === null) {
+      setCorridor(null);
+      setCorridorNote(null);
+      return;
+    }
+    let stale = false;
+    safetyAdminApi
+      .corridor(session.token, selectedTrip)
+      .then((coords) => {
+        if (stale) return;
+        setCorridor(coords);
+        setCorridorNote(coords ? null : `No planned corridor is published for trip #${selectedTrip}: deviation detection is off.`);
+      })
+      .catch((err) => !stale && handleError(err));
+    return () => {
+      stale = true;
+    };
+  }, [session, selectedTrip, handleError]);
 
   // Live alert subscription for this admin's company
   useEffect(() => {
@@ -292,6 +337,75 @@ export default function SafetyCenterPage() {
       </div>
 
       {error && <div role="alert" className="rounded-xl border border-red-300 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-200 text-sm px-4 py-3">{error}</div>}
+
+      {/* Fleet map */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl">
+        <header className="flex flex-wrap items-center justify-between gap-2 px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+          <div>
+            <h2 className="font-semibold text-slate-900 dark:text-white">Fleet map</h2>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Latest fix of each tracked trip, open SOS and located alerts. Select a trip to show its planned corridor.
+            </p>
+          </div>
+          <ul className="flex flex-wrap gap-3 text-xs text-slate-600 dark:text-slate-400">
+            <li className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-green-700" /> Tracking</li>
+            <li className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-slate-500" /> Signal lost</li>
+            <li className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-red-600" /> SOS / severe alert</li>
+            <li className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-amber-600" /> Warning / stall</li>
+          </ul>
+        </header>
+        <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 p-4">
+          <div className="xl:col-span-2 flex flex-col gap-2">
+            <SafetyMap
+              trips={liveTrips}
+              sos={sos}
+              anomalies={anomalies}
+              corridor={corridor}
+              selectedTripId={selectedTrip}
+              onSelectTrip={setSelectedTrip}
+            />
+            {corridorNote && <p className="text-xs text-amber-700 dark:text-amber-300">{corridorNote}</p>}
+          </div>
+          <div>
+            <h3 className="text-xs font-semibold uppercase text-slate-500 mb-2">Tracked trips ({liveTrips.length})</h3>
+            {liveTrips.length === 0 ? (
+              <p className="text-sm text-slate-600 dark:text-slate-400">No trips have streamed a GPS fix recently.</p>
+            ) : (
+              <ul className="flex flex-col gap-2 max-h-[390px] overflow-y-auto">
+                {liveTrips.map((t) => (
+                  <li key={t.tripId}>
+                    <button
+                      onClick={() => setSelectedTrip(t.tripId === selectedTrip ? null : t.tripId)}
+                      className={`w-full text-left rounded-lg border px-3 py-2 text-sm ${
+                        t.tripId === selectedTrip
+                          ? 'border-green-700 bg-green-50 dark:bg-green-950/40'
+                          : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                      }`}
+                    >
+                      <span className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          {t.routeName ?? `${t.kind === 'shuttle' ? 'Shuttle' : 'Carpool'} trip`} #{t.tripId}
+                        </span>
+                        <span
+                          className={`text-[11px] font-bold px-1.5 py-0.5 rounded ${
+                            t.stale ? 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200' : 'bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-200'
+                          }`}
+                        >
+                          {t.stale ? 'Signal lost' : 'Live'}
+                        </span>
+                      </span>
+                      <span className="block text-xs text-slate-600 dark:text-slate-400">
+                        {[t.plateNo, t.driverName ?? t.position.name].filter(Boolean).join(' · ')} · last fix{' '}
+                        {t.silentSec < 90 ? `${t.silentSec} s` : `${Math.round(t.silentSec / 60)} min`} ago
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      </section>
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         {/* SOS queue */}
