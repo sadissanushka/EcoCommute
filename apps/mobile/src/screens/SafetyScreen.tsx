@@ -13,6 +13,8 @@ import {
 import { Card } from '../components';
 import { Colors, Spacing, Typography, Radius } from '../theme';
 import { apiClient } from '../api/client';
+import { EmergencyContactCard } from '../components/EmergencyContactCard';
+import { EmergencyContactPayload } from '../lib/emergencyContact';
 
 /** Shapes returned by services/safety (GET /safety/sos/mine, GET|PUT /safety/preferences). */
 interface SosEvent {
@@ -118,6 +120,16 @@ export const SafetyScreen = () => {
     }
   };
 
+  const saveEmergencyContact = async (contact: EmergencyContactPayload) => {
+    if (!prefs) throw new Error('Preferences are still loading');
+    // PUT replaces the whole preference row, so the current women-only setting is sent back unchanged.
+    const res = await apiClient.put<SafetyPreferences>('/safety/preferences', {
+      womenOnly: prefs.womenOnly,
+      ...contact,
+    });
+    setPrefs({ ...prefs, ...res.data });
+  };
+
   return (
     <SafeAreaView style={styles.safeArea}>
       <ScrollView contentContainerStyle={styles.container}>
@@ -220,18 +232,7 @@ export const SafetyScreen = () => {
               </Card>
             </TouchableOpacity>
 
-            <Card>
-              <View style={styles.featureRow}>
-                <View style={styles.featureInfo}>
-                  <Text style={styles.featureTitle}>Emergency Contact</Text>
-                  <Text style={Typography.caption}>
-                    {prefs?.emergencyContactEmail
-                      ? `${prefs.emergencyContactName || 'Contact'} — ${prefs.emergencyContactEmail} is emailed when you raise an SOS`
-                      : 'Not set. Add one in the web app Settings so they are emailed when you raise an SOS.'}
-                  </Text>
-                </View>
-              </View>
-            </Card>
+            <EmergencyContactCard contact={prefs} onSave={saveEmergencyContact} disabled={!prefs || savingPrefs} />
 
             <Card>
               <View style={styles.featureRow}>
