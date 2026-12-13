@@ -7,7 +7,14 @@ import { apiClient } from '../api/client';
 import { useAuthStore } from '../store/authStore';
 import { saveSession } from '../utils/secureStorage';
 import { MainStackParamList } from '../navigation/types';
-import { cooldownFromError, isCompleteOtp, normaliseOtpInput, otpErrorMessage } from '../lib/verification';
+import {
+  cooldownFromError,
+  isCompleteOtp,
+  normaliseOtpInput,
+  otpErrorMessage,
+  shouldAutoRequestCode,
+  verificationIntro,
+} from '../lib/verification';
 
 type Props = StackScreenProps<MainStackParamList, 'VerifyEmail'>;
 
@@ -34,6 +41,14 @@ export const VerifyEmailScreen = ({ navigation, route }: Props) => {
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [resendAt, setResendAt] = useState<number | null>(null);
+  const reason = route.params?.reason;
+
+  // Leaves the screen: back to where the user came from, or into the app after sign-up.
+  const done = () => {
+    useAuthStore.getState().setVerifyAfterSignUp(false);
+    if (navigation.canGoBack()) navigation.goBack();
+    else navigation.replace('Tabs');
+  };
 
   // Re-enable "Resend" once the server-side cooldown has passed (one timeout, no ticking).
   useEffect(() => {
@@ -65,6 +80,12 @@ export const VerifyEmailScreen = ({ navigation, route }: Props) => {
     }
   };
 
+  // Right after sign-up the code is sent without an extra tap (once per screen visit).
+  useEffect(() => {
+    if (shouldAutoRequestCode(reason) && !user?.corporateVerified) requestCode();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const confirmCode = async (value: string) => {
     if (!isCompleteOtp(value) || confirming) return;
     setConfirming(true);
@@ -80,7 +101,7 @@ export const VerifyEmailScreen = ({ navigation, route }: Props) => {
         }
       }
       Alert.alert('Email verified', 'Your corporate email is verified. You can now book rides and shuttles.', [
-        { text: 'OK', onPress: () => navigation.goBack() },
+        { text: 'OK', onPress: done },
       ]);
     } catch (err: any) {
       setError(otpErrorMessage(err));
@@ -102,7 +123,7 @@ export const VerifyEmailScreen = ({ navigation, route }: Props) => {
         <View style={styles.container}>
           <Text style={Typography.titleLarge}>Email verified</Text>
           <Text style={[Typography.subtitle, styles.gap]}>{email} is already verified.</Text>
-          <Button title="Back" onPress={() => navigation.goBack()} style={styles.gap} />
+          <Button title="Continue" onPress={done} style={styles.gap} />
         </View>
       </SafeAreaView>
     );
@@ -115,10 +136,7 @@ export const VerifyEmailScreen = ({ navigation, route }: Props) => {
       <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
         <Text style={Typography.titleLarge}>Verify your corporate email</Text>
         <Text style={[Typography.subtitle, styles.gap]}>
-          {route.params?.reason === 'booking'
-            ? 'Booking is available to verified employees only. '
-            : ''}
-          We'll email a 6-digit code to your account address.
+          {verificationIntro(reason)} We'll email a 6-digit code to your account address.
         </Text>
 
         <Card style={styles.gap}>
@@ -171,6 +189,8 @@ export const VerifyEmailScreen = ({ navigation, route }: Props) => {
             disabled={!email || resendLocked}
           />
         )}
+
+        <Button title="Verify later" variant="outline" onPress={done} disabled={confirming} style={styles.gap} />
       </ScrollView>
     </SafeAreaView>
   );

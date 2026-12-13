@@ -21,6 +21,7 @@ import { ScanPassengerPass } from './pages/ScanPassengerPass';
 import { ActiveDriverNavigation } from './pages/ActiveDriverNavigation';
 import { PublishRideModal } from './pages/PublishRideModal';
 import { Settings } from './pages/Settings';
+import { Verification } from './pages/Verification';
 
 import { User, getAvatarInitials } from './types';
 import {
@@ -28,6 +29,7 @@ import {
   clearSession,
   authApi,
   getAccessToken,
+  cacheUserProfile,
 } from './api/client';
 
 export const App: React.FC = () => {
@@ -52,6 +54,7 @@ export const App: React.FC = () => {
     | 'settings'
     | 'login'
     | 'register'
+    | 'verify'
   >(() => {
     return getCachedUser() ? 'home' : 'login';
   });
@@ -85,6 +88,10 @@ export const App: React.FC = () => {
     email: string;
     message: string;
   } | null>(null);
+
+  // Corporate email OTP (safety-service /otp/request + /otp/confirm). Reached right after
+  // registration (then on to sign-in) or later by a signed-in unverified employee (then back).
+  const [verifyTarget, setVerifyTarget] = useState<{ email: string; then: 'login' | 'home' } | null>(null);
 
   // Authenticated User State
   const [currentUser, setCurrentUser] = useState<User | null>(() => {
@@ -120,6 +127,40 @@ export const App: React.FC = () => {
     setViewMode('home');
   };
 
+  const openVerification = () => {
+    if (!currentUser) return;
+    setVerifyTarget({ email: currentUser.email, then: 'home' });
+    setViewMode('verify');
+  };
+
+  // Corporate email verification (after registration, or for a signed-in unverified employee)
+  if (viewMode === 'verify' && verifyTarget) {
+    const finish = (verified: boolean) => {
+      if (verifyTarget.then === 'login') {
+        setRegistrationNotice({
+          email: verifyTarget.email,
+          message: verified
+            ? `${verifyTarget.email} is verified. Sign in to start booking.`
+            : `Account created for ${verifyTarget.email}. Verify your email after signing in to book shuttles.`,
+        });
+        setViewMode('login');
+      } else {
+        if (verified && currentUser) {
+          const updated = { ...currentUser, verified: true };
+          cacheUserProfile(updated);
+          setCurrentUser(updated);
+        }
+        setViewMode('home');
+      }
+      setVerifyTarget(null);
+    };
+    return (
+      <div className="relative w-full min-h-screen bg-surface">
+        <Verification email={verifyTarget.email} onSuccess={() => finish(true)} onBack={() => finish(false)} />
+      </div>
+    );
+  }
+
   // If on Login view or unauthenticated
   if (viewMode === 'login' || (!currentUser && viewMode !== 'register')) {
     return (
@@ -146,11 +187,9 @@ export const App: React.FC = () => {
       <div className="relative w-full min-h-screen bg-surface">
         <Register
           onSuccess={(_user, registeredEmail) => {
-            setRegistrationNotice({
-              email: registeredEmail,
-              message: `Registration successful for ${registeredEmail}! Please sign in.`,
-            });
-            setViewMode('login');
+            // Registration sends no code itself: the Verification step requests it from safety-service.
+            setVerifyTarget({ email: registeredEmail, then: 'login' });
+            setViewMode('verify');
           }}
           onGoToLogin={() => setViewMode('login')}
         />
@@ -279,6 +318,21 @@ export const App: React.FC = () => {
 
       {/* Main Page Body */}
       <div className="pt-16 pb-20 flex-1 flex flex-col">
+        {currentUser?.verified === false && (
+          <div className="mx-4 mt-3 max-w-lg w-[calc(100%-2rem)] self-center flex items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5">
+            <span className="material-symbols-outlined text-[20px] text-amber-700">mark_email_unread</span>
+            <p className="flex-1 text-xs text-slate-900">
+              Verify your corporate email to book shuttle seats.
+            </p>
+            <button
+              onClick={openVerification}
+              className="px-3 h-8 rounded-lg bg-green-700 hover:bg-green-800 text-white text-xs font-semibold cursor-pointer"
+            >
+              Verify now
+            </button>
+          </div>
+        )}
+
         {viewMode === 'home' && (
           <Home
             user={currentUser}
@@ -312,6 +366,7 @@ export const App: React.FC = () => {
             partySize={selectedPartySize}
             onBookingSuccess={() => setViewMode('bookings')}
             onBack={() => setViewMode('booking')}
+            onVerificationRequired={openVerification}
             onNavigateToBookings={() => setViewMode('bookings')}
           />
         )}
