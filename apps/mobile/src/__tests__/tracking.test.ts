@@ -10,7 +10,7 @@ import {
   shouldSendFix,
   MyBooking,
 } from '../lib/tracking';
-import { SafetySocket, SocketStatus } from '../services/safetySocket';
+import { HEARTBEAT_TIMEOUT_CODE, RefreshResult, SafetySocket, SafetySocketDeps, SocketStatus } from '../services/safetySocket';
 
 describe('tracking helpers', () => {
   test('converts a device position, dropping unknown speed/heading', () => {
@@ -112,7 +112,9 @@ describe('SafetySocket protocol client', () => {
   let messages: any[];
   let joinedTrip: number | null;
 
-  const make = (token: string | null = 'jwt-abc') =>
+  let cleared: Set<unknown>;
+
+  const make = (token: string | null = 'jwt-abc', extra: Partial<SafetySocketDeps> = {}) =>
     new SafetySocket(
       'ws://10.0.2.2:14400/ws',
       () => token,
@@ -129,8 +131,10 @@ describe('SafetySocket protocol client', () => {
           timers.push({ fn, ms });
           return timers.length;
         },
-        clearTimer: () => undefined,
+        clearTimer: (h) => cleared.add(h),
         random: () => 0,
+        heartbeatMs: 0, // heartbeat tests opt in
+        ...extra,
       }
     );
 
@@ -141,6 +145,7 @@ describe('SafetySocket protocol client', () => {
     statuses = [];
     messages = [];
     joinedTrip = null;
+    cleared = new Set();
   });
 
   const joinedSocket = () => {
@@ -241,6 +246,126 @@ describe('SafetySocket protocol client', () => {
     expect(s.currentStatus).toBe('idle');
     ws.serverClose(1006);
     expect(timers).toHaveLength(0);
+  });
+});
+
+describe('SafetySocket session renewal and heartbeat', () => {
+  let timers: { fn: () => void; ms: number; id: number }[];
+  let cleared: Set<unknown>;
+  let statuses: SocketStatus[];
+  let token: string;
+
+  const make = (extra: Partial<SafetySocketDeps>) =>
+    new SafetySocket('ws://h:14400/ws', () => token, 42, { onStatus: (s) => statuses.push(s) }, {
+      WebSocketImpl: FakeSocket as any,
+      now: () => 0,
+      setTimer: (fn, ms) => {
+        const id = timers.length + 1;
+        timers.push({ fn, ms, id });
+        return id;
+      },
+      clearTimer: (h) => cleared.add(h),
+      random: () => 0,
+      heartbeatMs: 0,
+      ...extra,
+    });
+  const live = () => timers.filter((t) => !cleared.has(t.id));
+  const flush = () => new Promise((r) => setImmediate(r));
+  const join = (ws: FakeSocket) => {
+    ws.serverOpen();
+    ws.serverSend({ v: 1, type: 'joined', tripId: 7 });
+  };
+
+  beforeEach(() => {
+    FakeSocket.instances = [];
+    timers = [];
+    cleared = new Set();
+    statuses = [];
+    token = 'old-jwt';
+  });
+
+  test('on 4401 it refreshes the token and rejoins with the new one', async () => {
+    const refreshToken = jest.fn(async (): Promise<RefreshResult> => {
+      token = 'new-jwt';
+      return 'refreshed';
+    });
+    const s = make({ refreshToken });
+    s.start();
+    join(FakeSocket.instances[0]);
+    FakeSocket.instances[0].serverClose(4401, 'Token expired');
+    await flush();
+    expect(refreshToken).toHaveBeenCalledTimes(1);
+    const ws2 = FakeSocket.instances[1];
+    expect(ws2.protocols).toEqual(['bearer.new-jwt']);
+    join(ws2);
+    expect(s.currentStatus).toBe('joined');
+  });
+
+  test('a second 4401 right after a refresh stops instead of looping', async () => {
+    const refreshToken = jest.fn(async (): Promise<RefreshResult> => 'refreshed');
+    const s = make({ refreshToken });
+    s.start();
+    FakeSocket.instances[0].serverClose(4401);
+    await flush();
+    FakeSocket.instances[1].serverClose(4401);
+    await flush();
+    expect(refreshToken).toHaveBeenCalledTimes(1);
+    expect(s.currentStatus).toBe('refused');
+  });
+
+  test('an expired session stops tracking; an unreachable auth service backs off and retries', async () => {
+    const expired = make({ refreshToken: async () => 'expired' });
+    expired.start();
+    FakeSocket.instances[0].serverClose(4401);
+    await flush();
+    expect(expired.currentStatus).toBe('refused');
+
+    const offline = make({ refreshToken: async () => 'unavailable' });
+    offline.start();
+    FakeSocket.instances[1].serverClose(4401);
+    await flush();
+    expect(offline.currentStatus).toBe('reconnecting');
+    expect(live().map((t) => t.ms)).toEqual([1000]);
+  });
+
+  test('without a refresher 4401 is still terminal', () => {
+    const s = make({});
+    s.start();
+    FakeSocket.instances[0].serverClose(4401);
+    expect(s.currentStatus).toBe('refused');
+  });
+
+  test('pings while joined and keeps the connection while pongs arrive', () => {
+    const s = make({ heartbeatMs: 25000, pongTimeoutMs: 10000 });
+    s.start();
+    const ws = FakeSocket.instances[0];
+    join(ws);
+    live().find((t) => t.ms === 25000)!.fn();
+    expect(ws.sent.filter((m) => m.type === 'ping')).toHaveLength(1);
+    ws.serverSend({ v: 1, type: 'pong' });
+    expect(live().some((t) => t.ms === 10000)).toBe(false); // deadline cleared by the pong
+    expect(s.currentStatus).toBe('joined');
+  });
+
+  test('drops a silent (half-open) connection and reconnects', () => {
+    const s = make({ heartbeatMs: 25000, pongTimeoutMs: 10000 });
+    s.start();
+    const ws = FakeSocket.instances[0];
+    join(ws);
+    live().find((t) => t.ms === 25000)!.fn();
+    live().find((t) => t.ms === 10000)!.fn(); // no pong in time
+    expect(ws.closedWith).toBe(HEARTBEAT_TIMEOUT_CODE);
+    expect(s.currentStatus).toBe('reconnecting');
+    live().find((t) => t.ms === 1000)!.fn();
+    expect(FakeSocket.instances).toHaveLength(2);
+  });
+
+  test('stop() cancels the heartbeat', () => {
+    const s = make({ heartbeatMs: 25000 });
+    s.start();
+    join(FakeSocket.instances[0]);
+    s.stop();
+    expect(live()).toHaveLength(0);
   });
 });
 
