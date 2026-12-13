@@ -14,5 +14,5 @@ export type MainTabParamList = {
 /** Stack above the tabs, so any tab can open full-screen flows such as email verification. */
 export type MainStackParamList = {
   Tabs: undefined;
-  VerifyEmail: { reason?: 'booking' } | undefined;
+  VerifyEmail: { reason?: 'booking' | 'signup' } | undefined;
 };

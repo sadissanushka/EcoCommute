@@ -28,6 +28,8 @@ interface AuthState {
   isAuthenticated: boolean;
   isLoading: boolean;
   isRestoringSession: boolean;
+  /** True right after sign-up: the app opens on corporate email verification instead of the tabs. */
+  verifyAfterSignUp: boolean;
 
   // Actions
   setTokens: (accessToken: string, refreshToken: string) => void;
@@ -35,6 +37,7 @@ interface AuthState {
   login: (tokens: AuthTokens, user: UserProfile) => Promise<void>;
   logout: () => Promise<void>;
   initializeAuth: () => Promise<void>;
+  setVerifyAfterSignUp: (value: boolean) => void;
 }
 
 export const useAuthStore = create<AuthState>((set, get) => ({
@@ -44,6 +47,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   isAuthenticated: false,
   isLoading: false,
   isRestoringSession: true,
+  verifyAfterSignUp: false,
+
+  setVerifyAfterSignUp: (value: boolean) => set({ verifyAfterSignUp: value }),
 
   setTokens: (accessToken: string, refreshToken: string) =>
     set({
@@ -83,6 +89,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       user: null,
       isAuthenticated: false,
       isLoading: false,
+      verifyAfterSignUp: false,
     });
 
     // Revoke token on backend (fire and forget / gracefully handle network down)

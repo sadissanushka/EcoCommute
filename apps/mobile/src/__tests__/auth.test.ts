@@ -351,3 +351,12 @@ describe('EcoCommute Mobile App – Phase 1: Authentication & Session Tests', ()
     });
   });
 });
+
+describe('sign-up verification hand-off', () => {
+  test('the flag set at sign-up is cleared on logout', async () => {
+    useAuthStore.getState().setVerifyAfterSignUp(true);
+    expect(useAuthStore.getState().verifyAfterSignUp).toBe(true);
+    await useAuthStore.getState().logout();
+    expect(useAuthStore.getState().verifyAfterSignUp).toBe(false);
+  });
+});
