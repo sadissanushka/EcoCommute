@@ -207,6 +207,7 @@ not by an incoming fix. Sent as `type: "anomaly"` to the trip room and as `type:
 ## 5. Heartbeat & Disconnection Lifecycle
 - **Server Heartbeat:** The server sends a WebSocket ping frame every **30 seconds**.
 - Sockets failing to respond with pong within **2 consecutive cycles** (60s) are terminated with code `1006`.
+- **Client heartbeat:** while joined, clients send `{"v":1,"type":"ping"}` every 25 s and treat 10 s without any server message as a dead (half-open) connection.
 - **Client Reconnection Strategy:** Exponential backoff with jitter:
   $$t_{\text{backoff}} = \min(30\text{s}, 1\text{s} \times 2^{\text{attempt}}) \pm \text{random}(0, 1\text{s})$$
 
@@ -217,7 +218,7 @@ not by an incoming fix. Sent as `type: "anomaly"` to the trip room and as `type:
 |---|---|---|
 | `1000` | Normal Closure | Trip ended or client navigated away |
 | `1001` | Going Away | Server restarting / maintenance |
-| `4401` | Unauthorized | Missing or expired authentication token |
+| `4401` | Unauthorized | Missing, invalid or expired token. Sent after the handshake (never as an HTTP 401, which clients only see as `1006`), and to an open session when its JWT expires. Clients refresh the access token and reconnect; stop if a fresh token is refused again. |
 | `4403` | Forbidden | User not authorized for this trip or company |
 | `4404` | Trip Not Found | Invalid trip ID |
 | `4429` | Rate Limited | Message frequency exceeded safety caps |
