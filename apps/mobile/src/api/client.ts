@@ -76,6 +76,31 @@ apiClient.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
+/**
+ * Exchanges the stored refresh token for a new access token (single flight: concurrent callers,
+ * e.g. a REST 401 and the safety WebSocket's 4401, share one request). Rejects on failure.
+ */
+let refreshInFlight: Promise<string> | null = null;
+export function refreshAccessToken(): Promise<string> {
+  if (!refreshInFlight) {
+    refreshInFlight = (async () => {
+      const refreshToken = useAuthStore.getState().refreshToken;
+      if (!refreshToken) throw new Error('No refresh token');
+      const refreshResponse = await axios.post<{
+        tokens: { accessToken: string; refreshToken: string };
+      }>(`${API_CONFIG.baseURL}/auth/refresh`, { refreshToken });
+      const { accessToken, refreshToken: newRefresh } = refreshResponse.data.tokens;
+      // Update in-memory Zustand store and persist to secure device keystore
+      useAuthStore.getState().setTokens(accessToken, newRefresh);
+      await updateStoredTokens({ accessToken, refreshToken: newRefresh });
+      return accessToken;
+    })().finally(() => {
+      refreshInFlight = null;
+    });
+  }
+  return refreshInFlight;
+}
+
 // Response Interceptor: 401 Automatic Refresh & Concurrency Retry Queue
 let isRefreshing = false;
 let failedQueue: Array<{
@@ -132,15 +157,7 @@ apiClient.interceptors.response.use(
       }
 
       try {
-        const refreshResponse = await axios.post<{
-          tokens: { accessToken: string; refreshToken: string };
-        }>(`${API_CONFIG.baseURL}/auth/refresh`, { refreshToken });
-
-        const { accessToken, refreshToken: newRefresh } = refreshResponse.data.tokens;
-
-        // Update in-memory Zustand store and persist to secure device keystore
-        useAuthStore.getState().setTokens(accessToken, newRefresh);
-        await updateStoredTokens({ accessToken, refreshToken: newRefresh });
+        const accessToken = await refreshAccessToken();
 
         processQueue(null, accessToken);
         originalRequest.headers.Authorization = `Bearer ${accessToken}`;
