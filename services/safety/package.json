@@ -8,7 +8,9 @@
     "start": "node dist/index.js",
     "dev": "tsx watch src/index.ts",
     "test": "jest",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test:db:up": "tsx scripts/prepare-test-db.ts",
+    "test:db:down": "docker compose -f ../../docker-compose.test.yml down"
   },
   "dependencies": {
     "cors": "^2.8.5",
@@ -16,6 +18,7 @@
     "express": "^4.21.2",
     "helmet": "^8.0.0",
     "jsonwebtoken": "^9.0.2",
+    "nodemailer": "^6.10.1",
     "pg": "^8.13.3",
     "uuid": "^11.1.0",
     "ws": "^8.18.0",
@@ -27,6 +30,7 @@
     "@types/jest": "^29.5.14",
     "@types/jsonwebtoken": "^9.0.9",
     "@types/node": "^22.13.9",
+    "@types/nodemailer": "^6.4.24",
     "@types/pg": "^8.11.11",
     "@types/supertest": "^6.0.2",
     "@types/uuid": "^10.0.0",

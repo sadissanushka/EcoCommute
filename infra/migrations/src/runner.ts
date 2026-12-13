@@ -244,7 +244,7 @@ CREATE SCHEMA IF NOT EXISTS ${cleanSchema};
 const command = process.argv[2] || 'status';
 
 if (command === 'up') {
-  migrateUp().catch(() => process.exit(1));
+  migrateUp().catch((e) => { console.error(e); process.exit(1); });
 } else if (command === 'down') {
   migrateDown().catch(() => process.exit(1));
 } else if (command === 'status') {

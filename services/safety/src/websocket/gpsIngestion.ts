@@ -16,6 +16,7 @@ export class GpsIngestionBuffer {
   private flushIntervalTimer: NodeJS.Timeout | null = null;
   private readonly maxBufferSize: number = 20;
   private readonly flushIntervalMs: number = 1500;
+  public failedPoints = 0;
 
   constructor() {
     this.flushIntervalTimer = setInterval(() => {
@@ -112,9 +113,13 @@ export class GpsIngestionBuffer {
       ]);
 
       return pointsToInsert.length;
-    } catch {
-      // In offline/test environments without DB, log gracefully
-      return pointsToInsert.length;
+    } catch (err: any) {
+      this.failedPoints += pointsToInsert.length;
+      console.error(
+        `[GpsIngestionBuffer] Failed to persist ${pointsToInsert.length} GPS points (total lost: ${this.failedPoints}):`,
+        err.message
+      );
+      return 0;
     }
   }
 

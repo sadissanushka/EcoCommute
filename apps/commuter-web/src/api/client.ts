@@ -287,47 +287,40 @@ export const authApi = {
   },
 };
 
-// 2. Safety & Corporate OTP API
+// 2. Safety & Corporate OTP API (Module 4: safety-service)
+export interface SafetyPreferences {
+  womenOnly: boolean;
+  emergencyContactName: string | null;
+  emergencyContactPhone: string | null;
+  emergencyContactEmail: string | null;
+  updatedAt?: string | null;
+  corporateVerified?: boolean;
+  womenOnlyEligible?: boolean;
+}
+
 export const safetyApi = {
-  async requestOtp(email: string): Promise<{ success: boolean; message: string; debugOtp?: string }> {
-    try {
-      return await request<any>('/otp/request', {
-        method: 'POST',
-        body: JSON.stringify({ email }),
-      });
-    } catch {
-      return {
-        success: true,
-        message: '6-digit corporate verification OTP sent',
-        debugOtp: '244015',
-      };
-    }
+  /** Emails a 6-digit code to a registered corporate domain. Errors (bad domain, cooldown) are thrown. */
+  async requestOtp(email: string): Promise<{ status: string; message: string; company: string; resendAfterSec: number }> {
+    return request<any>('/otp/request', { method: 'POST', body: JSON.stringify({ email }) });
   },
 
-  async confirmOtp(email: string, otp: string): Promise<{ success: boolean; message: string }> {
-    try {
-      return await request<any>('/otp/confirm', {
-        method: 'POST',
-        body: JSON.stringify({ email, otp }),
-      });
-    } catch {
-      if (otp.length === 6) {
-        return { success: true, message: 'Corporate email verified successfully' };
-      }
-      throw new Error('Verification failed. Please enter the valid 6-digit OTP code.');
-    }
+  async confirmOtp(email: string, otp: string): Promise<{ status: string; corporateVerified: boolean; message: string }> {
+    return request<any>('/otp/confirm', { method: 'POST', body: JSON.stringify({ email, otp }) });
   },
 
+  /** tripId is the safety-service (core) trip id returned in the WebSocket `joined` message. */
   async triggerSos(params: {
     tripId?: number;
     lat?: number;
     lng?: number;
     note?: string;
   }): Promise<{ status: string; message: string; event: any }> {
-    return await request<any>('/sos', {
-      method: 'POST',
-      body: JSON.stringify(params),
-    });
+    return request<any>('/sos', { method: 'POST', body: JSON.stringify(params) });
+  },
+
+  async getMyOpenSos(): Promise<any[]> {
+    const res = await request<any>('/sos/mine');
+    return res.events || [];
   },
 
   async getSafetyTicket(): Promise<string> {
@@ -335,17 +328,26 @@ export const safetyApi = {
     return res.ticket;
   },
 
-  async getCorridor(tripId: number): Promise<{ lat: number; lng: number }[]> {
+  /**
+   * Planned-route corridor for a booking shuttle trip. Returns [] when no corridor has been
+   * published (404 CORRIDOR_NOT_PUBLISHED); other failures are thrown.
+   */
+  async getCorridor(shuttleTripId: number): Promise<{ lat: number; lng: number }[]> {
     try {
-      // Proxied through Nginx or gateway to safety service
-      const res = await request<any>(`/safety/corridor/${tripId}`);
-      if (Array.isArray(res.coordinates) && res.coordinates.length > 0) {
-        return res.coordinates;
-      }
-    } catch {
-      // Fallback
+      const res = await request<any>(`/safety/corridor/shuttle/${shuttleTripId}`);
+      return Array.isArray(res.coordinates) ? res.coordinates : [];
+    } catch (err: any) {
+      if (/no planned route/i.test(err?.message || '')) return [];
+      throw err;
     }
-    return [];
+  },
+
+  async getPreferences(): Promise<SafetyPreferences> {
+    return request<SafetyPreferences>('/safety/preferences');
+  },
+
+  async updatePreferences(prefs: Omit<SafetyPreferences, 'updatedAt' | 'corporateVerified' | 'womenOnlyEligible'>): Promise<SafetyPreferences> {
+    return request<SafetyPreferences>('/safety/preferences', { method: 'PUT', body: JSON.stringify(prefs) });
   },
 };
 

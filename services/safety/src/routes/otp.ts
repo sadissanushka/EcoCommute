@@ -1,4 +1,4 @@
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
 import { pool } from '../db/pool';
@@ -7,291 +7,176 @@ import { mailerService } from '../services/mailer';
 
 export const otpRouter = Router();
 
-const OtpRequestSchema = z.object({
-  email: z.string().email().toLowerCase(),
-});
-
+const OtpRequestSchema = z.object({ email: z.string().trim().toLowerCase().email() });
 const OtpConfirmSchema = z.object({
-  email: z.string().email().toLowerCase(),
+  email: z.string().trim().toLowerCase().email(),
   otp: z.string().regex(/^\d{6}$/, 'OTP must be a 6-digit numeric string'),
 });
 
-function computeOtpHmac(otp: string): string {
-  return crypto.createHmac('sha256', config.otpSecret).update(otp).digest('hex');
+export function computeOtpHmac(email: string, otp: string): string {
+  // Binding the email into the MAC means a stored hash is useless for any other address.
+  return crypto.createHmac('sha256', config.otpSecret).update(`${email}:${otp}`).digest('hex');
 }
 
-// In-memory fallback store for offline tests and decoupled execution
-interface InMemoryOtpRecord {
-  id: number;
-  userId?: number | null;
-  email: string;
-  otpHash: string;
-  expiresAt: Date;
-  attempts: number;
-  consumed: boolean;
-  createdAt: Date;
-}
-
-export const inMemoryOtpStore = new Map<string, InMemoryOtpRecord[]>();
-export const inMemoryVerifiedUsers = new Set<string>();
+const wrap =
+  (fn: (req: Request, res: Response) => Promise<unknown>) => (req: Request, res: Response, next: NextFunction) =>
+    fn(req, res).catch(next);
 
 /**
  * POST /otp/request
- * Generates an HMAC-hashed 6-digit OTP for corporate email verification.
+ * Issues a 6-digit code (crypto.randomInt) for an email whose domain belongs to a registered
+ * company in core.companies. Only the HMAC is stored. One active code per email, 60 s cooldown.
  */
-otpRouter.post('/request', async (req: Request, res: Response) => {
-  const parseResult = OtpRequestSchema.safeParse(req.body);
-  if (!parseResult.success) {
-    return res.status(400).json({ error: 'INVALID_EMAIL', message: 'A valid email address is required' });
-  }
-
-  const { email } = parseResult.data;
-  const domain = email.split('@')[1];
-
-  // 1. Verify corporate domain membership
-  let domainAllowed = domain === 'syscolabs.com' || domain === 'virtusa.com';
-  try {
-    const domainCheck = await pool.query(
-      `SELECT id, name FROM core.companies WHERE $1 = ANY(email_domains)`,
-      [domain]
-    );
-    if (domainCheck.rows.length > 0) {
-      domainAllowed = true;
+otpRouter.post(
+  '/request',
+  wrap(async (req, res) => {
+    const parsed = OtpRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'INVALID_EMAIL', message: 'A valid email address is required' });
     }
-  } catch {
-    // offline test fallback
-  }
+    const { email } = parsed.data;
+    const domain = email.split('@')[1];
 
-  if (!domainAllowed) {
-    return res.status(400).json({
-      error: 'INVALID_DOMAIN',
-      message: 'The email domain is not authorized for corporate commuter programs',
-    });
-  }
+    const company = await pool.query(`SELECT id, name FROM core.companies WHERE $1 = ANY(email_domains)`, [domain]);
+    if (!company.rows.length) {
+      return res.status(400).json({
+        error: 'INVALID_DOMAIN',
+        message: 'This email domain is not registered for a corporate commuter programme',
+      });
+    }
 
-  // 2. Enforce rate limiting: 1 request per 60 seconds
-  const now = new Date();
-  let rateLimited = false;
-
-  try {
-    const rateCheck = await pool.query(
-      `SELECT created_at FROM safety.otp_requests 
-       WHERE email = $1 AND consumed = false AND created_at > now() - interval '60 seconds'
+    const recent = await pool.query(
+      `SELECT EXTRACT(EPOCH FROM (now() - created_at))::int AS age_sec FROM safety.otp_requests
+       WHERE email = $1 AND created_at > now() - make_interval(secs => $2)
        ORDER BY created_at DESC LIMIT 1`,
-      [email]
+      [email, config.otpResendCooldownSec]
     );
-    if (rateCheck.rows.length > 0) {
-      rateLimited = true;
+    if (recent.rows.length) {
+      const retryAfter = config.otpResendCooldownSec - recent.rows[0].age_sec;
+      res.setHeader('Retry-After', String(retryAfter));
+      return res.status(429).json({
+        error: 'RATE_LIMIT_EXCEEDED',
+        message: `Please wait ${retryAfter} s before requesting another code`,
+        retryAfterSec: retryAfter,
+      });
     }
-  } catch {
-    const records = inMemoryOtpStore.get(email) || [];
-    const recent = records.find(
-      (r) => !r.consumed && now.getTime() - r.createdAt.getTime() < 60000
-    );
-    if (recent) {
-      rateLimited = true;
-    }
-  }
 
-  if (rateLimited) {
-    return res.status(429).json({
-      error: 'RATE_LIMIT_EXCEEDED',
-      message: 'Please wait at least 60 seconds before requesting another code',
+    const rawOtp = crypto.randomInt(0, 1_000_000).toString().padStart(6, '0');
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`UPDATE safety.otp_requests SET consumed = true WHERE email = $1 AND consumed = false`, [email]);
+      await client.query(
+        `INSERT INTO safety.otp_requests (user_id, email, otp_hash, expires_at)
+         VALUES ((SELECT id FROM core.users WHERE email = $1), $1, $2, now() + make_interval(mins => $3))`,
+        [email, computeOtpHmac(email, rawOtp), config.otpTtlMinutes]
+      );
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    await mailerService.sendMail({
+      to: email,
+      subject: 'EcoCommute: your corporate verification code',
+      text:
+        `Your EcoCommute verification code is ${rawOtp}.\n` +
+        `It expires in ${config.otpTtlMinutes} minutes. If you did not request it, ignore this email.`,
     });
-  }
 
-  // 3. Generate secure 6-digit OTP
-  const rawOtp = crypto.randomInt(100000, 1000000).toString();
-  const otpHmac = computeOtpHmac(rawOtp);
-  const expiresAt = new Date(Date.now() + config.otpTtlMinutes * 60 * 1000);
-
-  // 4. Invalidate prior unconsumed codes and save
-  try {
-    await pool.query(
-      `UPDATE safety.otp_requests SET consumed = true WHERE email = $1 AND consumed = false`,
-      [email]
-    );
-    const userRes = await pool.query(`SELECT id FROM core.users WHERE email = $1`, [email]);
-    const userId = userRes.rows.length > 0 ? userRes.rows[0].id : null;
-
-    await pool.query(
-      `INSERT INTO safety.otp_requests (user_id, email, otp_hash, expires_at)
-       VALUES ($1, $2, $3, $4)`,
-      [userId, email, otpHmac, expiresAt]
-    );
-  } catch {
-    // In-memory fallback
-    const list = inMemoryOtpStore.get(email) || [];
-    for (const item of list) {
-      item.consumed = true;
-    }
-    list.push({
-      id: Date.now(),
-      email,
-      otpHash: otpHmac,
-      expiresAt,
-      attempts: 0,
-      consumed: false,
-      createdAt: now,
+    return res.status(200).json({
+      status: 'sent',
+      message: `A 6-digit verification code was sent to ${email}`,
+      company: company.rows[0].name,
+      expiresInMinutes: config.otpTtlMinutes,
+      resendAfterSec: config.otpResendCooldownSec,
     });
-    inMemoryOtpStore.set(email, list);
-  }
-
-  // 5. Dispatch via Mailer
-  await mailerService.sendMail({
-    to: email,
-    subject: 'EcoCommute — Corporate Verification Code',
-    text: `Your 6-digit verification code is: ${rawOtp}. This code expires in 10 minutes.`,
-  });
-
-  return res.status(200).json({
-    status: 'success',
-    message: 'If your domain is verified, a 6-digit verification code has been dispatched.',
-    expiresInMinutes: config.otpTtlMinutes,
-    debugOtp: process.env.NODE_ENV === 'test' ? rawOtp : undefined,
-  });
-});
+  })
+);
 
 /**
  * POST /otp/confirm
- * Validates candidate OTP with constant-time comparison and sets corporate_verified = true.
+ * Constant-time comparison against the stored HMAC; max 5 attempts per code. On success the user
+ * is recorded in safety.verified_users and core.users.corporate_verified is set.
  */
-otpRouter.post('/confirm', async (req: Request, res: Response) => {
-  const parseResult = OtpConfirmSchema.safeParse(req.body);
-  if (!parseResult.success) {
-    return res.status(400).json({ error: 'INVALID_INPUT', message: 'Valid email and 6-digit OTP required' });
-  }
-
-  const { email, otp } = parseResult.data;
-
-  // 1. Fetch active record
-  let record: {
-    id: any;
-    otp_hash: string;
-    attempts: number;
-    expires_at: Date;
-    consumed: boolean;
-    user_id?: any;
-  } | null = null;
-
-  try {
-    const recordRes = await pool.query(
-      `SELECT id, user_id, otp_hash, attempts, expires_at, consumed
-       FROM safety.otp_requests
-       WHERE email = $1 AND consumed = false
-       ORDER BY created_at DESC LIMIT 1`,
-      [email]
-    );
-    if (recordRes.rows.length > 0) {
-      record = recordRes.rows[0];
+otpRouter.post(
+  '/confirm',
+  wrap(async (req, res) => {
+    const parsed = OtpConfirmSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'INVALID_INPUT', message: 'Valid email and 6-digit OTP required' });
     }
-  } catch {
-    const list = inMemoryOtpStore.get(email) || [];
-    const active = list.slice().reverse().find((r) => !r.consumed);
-    if (active) {
-      record = {
-        id: active.id,
-        otp_hash: active.otpHash,
-        attempts: active.attempts,
-        expires_at: active.expiresAt,
-        consumed: active.consumed,
-      };
-    }
-  }
+    const { email, otp } = parsed.data;
 
-  if (!record) {
-    return res.status(400).json({
-      error: 'INVALID_OR_EXPIRED_OTP',
-      message: 'No active verification code found for this email address',
-    });
-  }
-
-  // Check expiration
-  if (new Date(record.expires_at).getTime() < Date.now()) {
+    const client = await pool.connect();
     try {
-      await pool.query(`UPDATE safety.otp_requests SET consumed = true WHERE id = $1`, [record.id]);
-    } catch {
-      const list = inMemoryOtpStore.get(email) || [];
-      const item = list.find((r) => r.id === record!.id);
-      if (item) item.consumed = true;
-    }
-    return res.status(400).json({
-      error: 'EXPIRED_OTP',
-      message: 'Verification code has expired. Please request a new code.',
-    });
-  }
-
-  // Check max attempts limit
-  if (record.attempts >= config.maxOtpAttempts) {
-    try {
-      await pool.query(`UPDATE safety.otp_requests SET consumed = true WHERE id = $1`, [record.id]);
-    } catch {
-      const list = inMemoryOtpStore.get(email) || [];
-      const item = list.find((r) => r.id === record!.id);
-      if (item) item.consumed = true;
-    }
-    return res.status(429).json({
-      error: 'MAX_ATTEMPTS_EXCEEDED',
-      message: 'Maximum verification attempts exceeded. Code has been invalidated.',
-    });
-  }
-
-  // 2. Constant-time comparison
-  const candidateHash = computeOtpHmac(otp);
-  const candidateBuf = Buffer.from(candidateHash, 'hex');
-  const storedBuf = Buffer.from(record.otp_hash, 'hex');
-
-  const isMatch =
-    candidateBuf.length === storedBuf.length && crypto.timingSafeEqual(candidateBuf, storedBuf);
-
-  if (!isMatch) {
-    const newAttempts = record.attempts + 1;
-    try {
-      await pool.query(`UPDATE safety.otp_requests SET attempts = $1 WHERE id = $2`, [
-        newAttempts,
-        record.id,
-      ]);
-    } catch {
-      const list = inMemoryOtpStore.get(email) || [];
-      const item = list.find((r) => r.id === record!.id);
-      if (item) item.attempts = newAttempts;
-    }
-
-    const attemptsRemaining = Math.max(0, config.maxOtpAttempts - newAttempts);
-    return res.status(400).json({
-      error: 'INVALID_OTP',
-      message: 'The code provided is incorrect',
-      attemptsRemaining,
-    });
-  }
-
-  // 3. Mark consumed & persist verified user
-  try {
-    await pool.query(`UPDATE safety.otp_requests SET consumed = true WHERE id = $1`, [record.id]);
-    let userId = record.user_id;
-    if (!userId) {
-      const uRes = await pool.query(`SELECT id FROM core.users WHERE email = $1`, [email]);
-      if (uRes.rows.length > 0) userId = uRes.rows[0].id;
-    }
-    if (userId) {
-      await pool.query(
-        `INSERT INTO safety.verified_users (user_id, corporate_email) VALUES ($1, $2)
-         ON CONFLICT (user_id) DO UPDATE SET corporate_email = EXCLUDED.corporate_email`,
-        [userId, email]
+      await client.query('BEGIN');
+      const rec = await client.query(
+        `SELECT id, otp_hash, attempts, expires_at < now() AS expired
+         FROM safety.otp_requests WHERE email = $1 AND consumed = false
+         ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+        [email]
       );
-      await pool.query(`UPDATE core.users SET corporate_verified = true WHERE id = $1`, [userId]);
-    }
-  } catch {
-    const list = inMemoryOtpStore.get(email) || [];
-    const item = list.find((r) => r.id === record!.id);
-    if (item) item.consumed = true;
-    inMemoryVerifiedUsers.add(email);
-  }
+      if (!rec.rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'INVALID_OR_EXPIRED_OTP', message: 'No active code for this email. Request a new one.' });
+      }
+      const r = rec.rows[0];
 
-  return res.status(200).json({
-    status: 'verified',
-    email,
-    corporateVerified: true,
-    message: 'Corporate email successfully verified',
-  });
-});
+      if (r.expired || r.attempts >= config.maxOtpAttempts) {
+        await client.query(`UPDATE safety.otp_requests SET consumed = true WHERE id = $1`, [r.id]);
+        await client.query('COMMIT');
+        return r.expired
+          ? res.status(400).json({ error: 'EXPIRED_OTP', message: 'Code expired. Request a new one.' })
+          : res.status(429).json({ error: 'MAX_ATTEMPTS_EXCEEDED', message: 'Too many attempts. Request a new code.' });
+      }
+
+      const candidate = Buffer.from(computeOtpHmac(email, otp), 'hex');
+      const stored = Buffer.from(r.otp_hash, 'hex');
+      const ok = candidate.length === stored.length && crypto.timingSafeEqual(candidate, stored);
+
+      if (!ok) {
+        const attempts = r.attempts + 1;
+        await client.query(
+          `UPDATE safety.otp_requests SET attempts = $2::int, consumed = ($2::int >= $3::int) WHERE id = $1`,
+          [r.id, attempts, config.maxOtpAttempts]
+        );
+        await client.query('COMMIT');
+        return res.status(400).json({
+          error: 'INVALID_OTP',
+          message: 'The code is incorrect',
+          attemptsRemaining: Math.max(0, config.maxOtpAttempts - attempts),
+        });
+      }
+
+      await client.query(`UPDATE safety.otp_requests SET consumed = true WHERE id = $1`, [r.id]);
+      const user = await client.query(`SELECT id FROM core.users WHERE email = $1`, [email]);
+      if (user.rows.length) {
+        const userId = user.rows[0].id;
+        await client.query(
+          `INSERT INTO safety.verified_users (user_id, corporate_email) VALUES ($1, $2)
+           ON CONFLICT (user_id) DO UPDATE SET corporate_email = EXCLUDED.corporate_email, verified_at = now()`,
+          [userId, email]
+        );
+        await client.query(`UPDATE core.users SET corporate_verified = true, updated_at = now() WHERE id = $1`, [userId]);
+      }
+      await client.query('COMMIT');
+
+      return res.status(200).json({
+        status: 'verified',
+        email,
+        corporateVerified: true,
+        accountLinked: user.rows.length > 0,
+        message: 'Corporate email verified',
+      });
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  })
+);

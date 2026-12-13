@@ -11,6 +11,9 @@ export const EmergencySos: React.FC<EmergencySosProps> = ({ onBack }) => {
   const [triggered, setTriggered] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [coords, setCoords] = useState<{ lat: number; lng: number; accuracy?: number } | null>(null);
+  const [gpsUnavailable, setGpsUnavailable] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [alreadyOpen, setAlreadyOpen] = useState(false);
 
   const progressIntervalRef = useRef<any>(null);
 
@@ -26,11 +29,13 @@ export const EmergencySos: React.FC<EmergencySosProps> = ({ onBack }) => {
           });
         },
         () => {
-          // Fallback Colombo CBD coordinates if permission denied
-          setCoords({ lat: 6.9271, lng: 79.8612, accuracy: 50 });
+          // Never substitute a location: responders must not be sent to a made-up position.
+          setGpsUnavailable(true);
         },
         { enableHighAccuracy: true, timeout: 10000 }
       );
+    } else {
+      setGpsUnavailable(true);
     }
   }, []);
 
@@ -66,16 +71,20 @@ export const EmergencySos: React.FC<EmergencySosProps> = ({ onBack }) => {
   const activateSos = async () => {
     setTriggered(true);
     setSubmitting(true);
+    setSendError(null);
 
     try {
-      await safetyApi.triggerSos({
-        tripId: 1,
-        lat: coords?.lat || 6.9271,
-        lng: coords?.lng || 79.8612,
-        note: 'Manual commuter SOS initiated from web client',
+      // Raised from the standalone SOS tab, so it is not tied to a trip; the live tracking
+      // screen raises trip-bound SOS events. Location is sent only if the device provided one.
+      const res = await safetyApi.triggerSos({
+        ...(coords ? { lat: coords.lat, lng: coords.lng } : {}),
+        note: 'SOS raised from the Emergency SOS screen',
       });
-    } catch {
-      // Handled cleanly
+      setAlreadyOpen(res.status === 'already_open');
+    } catch (err: any) {
+      setTriggered(false);
+      setProgress(0);
+      setSendError(err?.message || 'SOS could not be sent');
     } finally {
       setSubmitting(false);
     }
@@ -109,7 +118,9 @@ export const EmergencySos: React.FC<EmergencySosProps> = ({ onBack }) => {
                 </span>
                 <span className="block text-xs font-bold text-on-surface truncate">
                   {coords
-                    ? `${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)} (±${coords.accuracy || 10}m)`
+                    ? `${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}${coords.accuracy !== undefined ? ` (±${coords.accuracy}m)` : ''}`
+                    : gpsUnavailable
+                    ? 'Location unavailable: SOS will be sent without a position'
                     : 'Acquiring GPS location...'}
                 </span>
               </div>
@@ -182,7 +193,11 @@ export const EmergencySos: React.FC<EmergencySosProps> = ({ onBack }) => {
 
             <h2 className="text-lg font-bold text-on-error-container">
               {triggered
-                ? 'Emergency SOS Dispatched!'
+                ? submitting
+                  ? 'Sending SOS…'
+                  : alreadyOpen
+                  ? 'SOS already active'
+                  : 'SOS sent'
                 : holding
                 ? `Holding... ${progress}%`
                 : 'Hold 3s for SOS'}
@@ -190,9 +205,15 @@ export const EmergencySos: React.FC<EmergencySosProps> = ({ onBack }) => {
 
             <p className="text-xs text-on-error-container/85 mt-1 max-w-xs leading-relaxed">
               {triggered
-                ? 'Live telemetry and incident ticket dispatched to Corporate Safety Desk and Emergency Services.'
-                : 'Dispatches real-time coordinates to Corporate Safety Desk and local emergency dispatch.'}
+                ? 'Your company safety coordinators have been alerted and your emergency contact (if set in Settings) has been emailed. For immediate danger call 119.'
+                : 'Alerts your company safety coordinators and your emergency contact with your current position. This does not call the police; for immediate danger call 119.'}
             </p>
+
+            {sendError && (
+              <div role="alert" className="mt-3 w-full rounded-xl bg-red-600 text-white text-xs font-semibold px-3 py-2">
+                SOS NOT SENT: {sendError}. Hold the button again to retry, or call 119.
+              </div>
+            )}
 
             <div className="mt-4 inline-flex items-center gap-1.5 bg-surface-container-lowest text-error px-3 py-1 rounded-full text-xs font-semibold shadow-sm">
               <span className="material-symbols-outlined text-[15px]">shield</span>

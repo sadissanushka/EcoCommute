@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { SafetyPreferencesCard } from '../components/SafetyPreferencesCard';
 import { User, getAvatarInitials } from '../types';
 import { authApi, bookingApi, walletApi } from '../api/client';
 
@@ -42,7 +43,6 @@ export const Settings: React.FC<SettingsProps> = ({
   const [fullName, setFullName] = useState<string>(user?.fullName || '');
   const [phone, setPhone] = useState<string>(user?.phone || '');
   const [workHub, setWorkHub] = useState<string>(user?.preferences?.workHub || '');
-  const [emergencyContact, setEmergencyContact] = useState<string>(user?.preferences?.emergencyContact || '');
   const [savingProfile, setSavingProfile] = useState<boolean>(false);
   const [profileToast, setProfileToast] = useState<string | null>(null);
 
@@ -67,7 +67,6 @@ export const Settings: React.FC<SettingsProps> = ({
       setFullName(user.fullName || '');
       setPhone(user.phone || '');
       setWorkHub(user.preferences?.workHub || '');
-      setEmergencyContact(user.preferences?.emergencyContact || '');
       setTripUpdates(user.preferences?.notifications?.tripUpdates ?? true);
       setPassAlerts(user.preferences?.notifications?.passAlerts ?? true);
       setEcoSummaries(user.preferences?.notifications?.ecoSummaries ?? false);
@@ -115,7 +114,6 @@ export const Settings: React.FC<SettingsProps> = ({
         phone: phone.trim() || null,
         preferences: {
           workHub: workHub.trim(),
-          emergencyContact: emergencyContact.trim(),
         },
       });
       onUserUpdated(updatedUser);
@@ -223,7 +221,6 @@ export const Settings: React.FC<SettingsProps> = ({
                     setFullName(user.fullName || '');
                     setPhone(user.phone || '');
                     setWorkHub(user.preferences?.workHub || '');
-                    setEmergencyContact(user.preferences?.emergencyContact || '');
                   }
                   setIsEditingProfile(!isEditingProfile);
                 }}
@@ -342,29 +339,9 @@ export const Settings: React.FC<SettingsProps> = ({
                 />
               </div>
             </div>
-
-            {/* Emergency Contact */}
-            <div className="flex items-start gap-3">
-              <div className="w-9 h-9 rounded-xl bg-surface-container flex items-center justify-center text-on-surface-variant shrink-0 mt-0.5">
-                <span className="material-symbols-outlined text-[20px]">contact_emergency</span>
-              </div>
-              <div className="flex-1 min-w-0">
-                <p className="text-xs text-on-surface-variant">Emergency Contact</p>
-                <input
-                  type="text"
-                  readOnly={!isEditingProfile}
-                  value={emergencyContact}
-                  placeholder="Name & phone for SOS dispatch"
-                  onChange={(e) => setEmergencyContact(e.target.value)}
-                  className={`w-full text-sm text-on-surface outline-none py-1 transition-colors ${
-                    isEditingProfile
-                      ? 'bg-surface-container-low px-2.5 rounded-lg border border-outline-variant/40 mt-0.5'
-                      : 'bg-transparent cursor-default'
-                  }`}
-                />
-              </div>
-            </div>
           </div>
+
+          <SafetyPreferencesCard />
 
           {isEditingProfile && (
             <button

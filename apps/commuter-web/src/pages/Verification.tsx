@@ -11,21 +11,27 @@ export const Verification: React.FC<VerificationProps> = ({ email, onSuccess, on
   const [digits, setDigits] = useState(['', '', '', '', '', '']);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [resendCooldown, setResendCooldown] = useState(30);
+  const [resendCooldown, setResendCooldown] = useState(60);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
 
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
 
   useEffect(() => {
     // Automatically trigger OTP generation on load
-    safetyApi.requestOtp(email).then((res) => {
-      if (res.debugOtp) {
-        setInfoMessage(`Test OTP generated: ${res.debugOtp}`);
-      }
-    }).catch(() => {
-      // Offline fallback
-      setInfoMessage('6-digit corporate verification code dispatched');
-    });
+    safetyApi
+      .requestOtp(email)
+      .then((res) => {
+        setInfoMessage(`Code sent to ${email} (${res.company}). Check your inbox.`);
+        setResendCooldown(res.resendAfterSec);
+      })
+      .catch((err: Error) => {
+        // A 429 here just means a code was sent moments ago (e.g. page reload); it is still valid.
+        if (/wait/i.test(err.message)) {
+          setInfoMessage(`A code was already sent to ${email}. ${err.message}.`);
+        } else {
+          setError(err.message);
+        }
+      });
 
     const timer = setInterval(() => {
       setResendCooldown((c) => (c > 0 ? c - 1 : 0));
@@ -90,14 +96,10 @@ export const Verification: React.FC<VerificationProps> = ({ email, onSuccess, on
     setError(null);
     try {
       const res = await safetyApi.requestOtp(email);
-      setResendCooldown(30);
-      if (res.debugOtp) {
-        setInfoMessage(`New verification code: ${res.debugOtp}`);
-      } else {
-        setInfoMessage('New verification code sent to your inbox');
-      }
+      setResendCooldown(res.resendAfterSec);
+      setInfoMessage('A new verification code was sent to your inbox. Earlier codes no longer work.');
     } catch (err: any) {
-      setError('Failed to resend code. Please try again shortly.');
+      setError(err.message || 'Failed to resend code. Please try again shortly.');
     }
   };
 
@@ -130,17 +132,17 @@ export const Verification: React.FC<VerificationProps> = ({ email, onSuccess, on
 
       <div className="flex flex-col w-full px-4 pt-4">
         {/* Hero Illustration Area */}
-        <div className="relative flex flex-col items-center justify-center py-8 overflow-hidden rounded-3xl bg-gradient-to-br from-primary/10 via-surface-bright to-secondary/5 border border-primary/10">
+        <div className="relative flex flex-col items-center justify-center py-8 overflow-hidden rounded-3xl bg-green-50 border border-green-100">
           <div className="relative">
             <div className="w-20 h-20 rounded-full bg-surface-container-lowest shadow-xl flex items-center justify-center z-10 relative">
               <span className="material-symbols-outlined text-primary text-[42px]">
                 mark_email_unread
               </span>
             </div>
-            <span className="material-symbols-outlined absolute -top-2 -right-3 text-primary opacity-60 animate-bounce">
+            <span className="material-symbols-outlined absolute -top-2 -right-3 text-primary opacity-60">
               eco
             </span>
-            <span className="material-symbols-outlined absolute bottom-0 -left-4 text-secondary opacity-50 animate-pulse">
+            <span className="material-symbols-outlined absolute bottom-0 -left-4 text-secondary opacity-50">
               verified_user
             </span>
           </div>
