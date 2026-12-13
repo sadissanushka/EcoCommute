@@ -27,6 +27,7 @@ const adminCreateTripSchema = z.object({
   departAt: z.string().datetime(),
   arriveAt: z.string().datetime(),
   bookingCutoffAt: z.string().datetime(),
+  womenOnly: z.boolean().optional().default(false),
 });
 
 // Allowed status lifecycle transitions
@@ -762,7 +763,7 @@ adminRouter.post('/trips', async (req: Request, res: Response) => {
     return;
   }
 
-  const { routeId, vehicleId, driverId, departAt, arriveAt, bookingCutoffAt } = parseResult.data;
+  const { routeId, vehicleId, driverId, departAt, arriveAt, bookingCutoffAt, womenOnly } = parseResult.data;
 
   const dDepart = new Date(departAt);
   const dArrive = new Date(arriveAt);
@@ -808,10 +809,10 @@ adminRouter.post('/trips', async (req: Request, res: Response) => {
     }
 
     const insertRes = await pool.query(
-      `INSERT INTO booking.shuttle_trips (route_id, vehicle_id, driver_id, depart_at, arrive_at, booking_cutoff_at, status)
-       VALUES ($1, $2, $3, $4, $5, $6, 'scheduled')
+      `INSERT INTO booking.shuttle_trips (route_id, vehicle_id, driver_id, depart_at, arrive_at, booking_cutoff_at, women_only, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'scheduled')
        RETURNING *`,
-      [routeId, vehicleId, driverId || null, departAt, arriveAt, bookingCutoffAt]
+      [routeId, vehicleId, driverId || null, departAt, arriveAt, bookingCutoffAt, womenOnly]
     );
 
     res.status(201).json({ trip: insertRes.rows[0] });
