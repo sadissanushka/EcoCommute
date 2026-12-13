@@ -1,7 +1,9 @@
 import { z } from 'zod';
 
 export type UserRole = 'employee' | 'driver' | 'admin' | 'policymaker';
-export type AnomalyLevel = 'warning' | 'admin_alert' | 'auto_sos' | 'stall' | 'trip_end';
+export type AnomalyLevel =
+  | 'warning' | 'admin_alert' | 'auto_sos' | 'stall' | 'trip_end'
+  | 'signal_lost' | 'signal_restored' | 'overdue';
 export type SosTrigger = 'manual' | 'auto_anomaly';
 export type SosStatus = 'open' | 'acknowledged' | 'resolved';
 

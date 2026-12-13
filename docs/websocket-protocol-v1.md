@@ -175,6 +175,23 @@ Broadcast to trip room and `company-admins`:
 }
 ```
 
+### 4.4a Watchdog Alerts (signal lost / overdue)
+Raised by safety-service's periodic watchdog sweep (every `WATCHDOG_INTERVAL_MS`, default 30 s),
+not by an incoming fix. Sent as `type: "anomaly"` to the trip room and as `type: "admin_alert"` to
+`company-admins:<companyId>`, and logged in `safety.anomaly_log`:
+
+| `level` | When | Extra fields |
+|---|---|---|
+| `signal_lost` | The tracked stream (driver; any participant on a driverless trip) has sent no fix for `SIGNAL_LOST_SEC` (120 s) while the trip is active. Once per silent gap. | `silentSec`, `lastFixAt`, `lat`/`lng` of the last fix |
+| `signal_restored` | Fixes resumed after a `signal_lost`. | `gapSec`, `resumedAt`, `lostAnomalyId` |
+| `overdue` | A tracked shuttle trip with a published corridor is `OVERDUE_GRACE_MIN` (15 min) past its planned arrival and has not ended. Once per trip. | `overdueMin`, `plannedArrival`, `lastFixAt` |
+
+```json
+{ "v": 1, "type": "anomaly", "anomalyId": 88, "tripId": 11, "userId": 2, "level": "signal_lost",
+  "silentSec": 154, "lastFixAt": "2026-12-13T08:30:00.000+00:00", "lat": 6.9042, "lng": 79.9547,
+  "timestamp": "2026-12-13T08:32:34.000Z" }
+```
+
 ### 4.5 Error Notification
 ```json
 {

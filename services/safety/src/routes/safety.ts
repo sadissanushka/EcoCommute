@@ -187,7 +187,9 @@ safetyRouter.get(
 
 const AnomalyQuery = z.object({
   tripId: z.coerce.number().int().positive().optional(),
-  level: z.enum(['warning', 'admin_alert', 'auto_sos', 'stall', 'trip_end']).optional(),
+  level: z
+    .enum(['warning', 'admin_alert', 'auto_sos', 'stall', 'trip_end', 'signal_lost', 'signal_restored', 'overdue'])
+    .optional(),
   limit: z.coerce.number().int().min(1).max(500).default(100),
 });
 
