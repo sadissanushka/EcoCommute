@@ -7,8 +7,27 @@
 The Nginx edge router terminates HTTPS (port 443) and WebSockets (`wss://`), enforces leaky-bucket API rate limits (20 req/s, burst 40), and routes traffic across internal Docker services:
 - `/ws` ──► `safety-service:4400` (RFC 6455 WebSockets with 120s timeout)
 - `/api/` ──► `gateway:8080` (REST microservices)
-- `/tiles/` ──► `routing-engine:3000` (Vector map tiles)
+- `/tiles/` ──► answered by nginx itself with `503` "Vector tiles are not configured" (no tile data
+  ships with the repo; the apps use their own map tiles)
 - `/` ──► `dashboards:3005` (Next.js admin & government dashboards)
+
+Port 80 only serves `/healthz` and the ACME challenge, and redirects everything else to HTTPS.
+
+### Client IP chain
+nginx sets `X-Forwarded-For` (`$proxy_add_x_forwarded_for`) on `/ws`, `/api/` and `/`. The gateway
+appends its own hop (`xfwd`), and safety-service trusts `X-Forwarded-For` only from loopback and
+private-network hops (`TRUST_PROXY`), so its OTP rate limiter keys on the real client address.
+Keep that header on any new `location` that proxies to a service with per-IP limits.
+
+nginx's own `api_limit` (20 req/s per client, burst 40) uses `$binary_remote_addr` and so is per
+real client. The gateway's global limiter (300 / 15 min) currently keys on the socket address,
+which behind nginx is the nginx container for every user: reported to the gateway owners.
+
+### Dev vs production
+In local development the apps talk to the gateway (`:18080`) and to safety-service's WebSocket
+(`:14400/ws`) directly, without nginx. Through nginx the same calls are
+`https://<host>/api/v1/...` and `wss://<host>/ws`; the gateway rewrites `/api/v1/<service>` to the
+service's own path.
 
 ---
 
