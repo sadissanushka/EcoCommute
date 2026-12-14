@@ -4,8 +4,17 @@ import { z } from 'zod';
 import { pool } from '../db/pool';
 import { config } from '../config';
 import { mailerService } from '../services/mailer';
+import { createRateLimiter } from '../middleware/rateLimit';
 
 export const otpRouter = Router();
+
+// One limiter per endpoint, shared by both mount points (/otp and /safety/otp).
+export const otpRequestLimiter = createRateLimiter({
+  name: 'verification code', windowMs: config.otpIpWindowMs, max: config.otpIpRequestMax,
+});
+export const otpConfirmLimiter = createRateLimiter({
+  name: 'code confirmation', windowMs: config.otpIpWindowMs, max: config.otpIpConfirmMax,
+});
 
 const OtpRequestSchema = z.object({ email: z.string().trim().toLowerCase().email() });
 const OtpConfirmSchema = z.object({
@@ -29,6 +38,7 @@ const wrap =
  */
 otpRouter.post(
   '/request',
+  otpRequestLimiter,
   wrap(async (req, res) => {
     const parsed = OtpRequestSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -104,6 +114,7 @@ otpRouter.post(
  */
 otpRouter.post(
   '/confirm',
+  otpConfirmLimiter,
   wrap(async (req, res) => {
     const parsed = OtpConfirmSchema.safeParse(req.body);
     if (!parsed.success) {

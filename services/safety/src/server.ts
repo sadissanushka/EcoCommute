@@ -16,6 +16,9 @@ import { ConnectedSocket, roomManager } from './websocket/rooms';
 
 export const app = express();
 
+// Client IP for rate limiting comes from X-Forwarded-For only when the hop is a trusted proxy.
+app.set('trust proxy', config.trustProxy);
+
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(cors());
 app.use(express.json({ limit: '2mb' })); // corridors from the routing engine can be large
