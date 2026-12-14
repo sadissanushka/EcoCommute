@@ -2,9 +2,9 @@ name: Continuous Integration & Security Pipeline
 
 on:
   push:
-    branches: [ main, 'feat/**', 'feature/**' ]
+    branches: [ main, 'feat/**', 'feature/**', 'fix/**', 'docs/**', 'test/**', 'refactor/**' ]
+  # Any base branch, so stacked PRs (base = another feature branch) are checked too.
   pull_request:
-    branches: [ main ]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -112,6 +112,55 @@ jobs:
           npm ci
           npm run lint
           npm test
+
+      # Needs the initdb/seed data loaded by the safety step (shuttle trips, seats, users).
+      - name: Verify Booking Service
+        env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/corporate_shuttle
+          DB_HOST: localhost
+          DB_PORT: 5432
+          DB_USER: postgres
+          DB_PASSWORD: postgres
+          DB_NAME: corporate_shuttle
+        run: |
+          cd services/booking
+          npm ci
+          npm run lint
+          npm test
+
+      - name: Verify Auth Service
+        env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/corporate_shuttle
+          DB_HOST: localhost
+          DB_PORT: 5432
+          DB_USER: postgres
+          DB_PASSWORD: postgres
+          DB_NAME: corporate_shuttle
+        run: |
+          cd services/auth
+          npm ci
+          npm run lint
+          npm test
+
+  mobile:
+    name: Mobile App (type check & unit tests)
+    runs-on: ubuntu-latest
+    needs: security-scan
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+
+      - name: Type check and test
+        run: |
+          cd apps/mobile
+          npm ci
+          npm run lint
+          npm test -- --ci
 
   docker-verify:
     name: Docker Compose Build Verification
