@@ -1,0 +1,6 @@
+# Overlay for scripts/e2e/run-safety-e2e.sh. The base file pins the PostGIS volume to
+# shuttle_postgis_data (your dev data); the e2e run gets its own throwaway volume instead so
+# initdb.sql + seed.sql run fresh and `down -v` can never touch dev data.
+volumes:
+  postgis_data:
+    name: shuttle_postgis_e2e
