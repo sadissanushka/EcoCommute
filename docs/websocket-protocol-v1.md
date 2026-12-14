@@ -53,13 +53,17 @@ Connections are organized into isolated in-memory pub/sub rooms:
 All messages MUST be valid JSON with `v: 1` and maximum payload size of **2048 bytes**. Rate limit is strictly enforced at **≤ 2 location messages/sec** per socket.
 
 ### 3.1 Join Trip Room
+Join by core trip id, or by the booking service's shuttle trip id (what the apps hold after
+booking). The server mirrors the shuttle trip into `core.trips` on first use and answers with
+`joined` (4.1), whose `tripId` is the core id to use in later `location` messages.
 ```json
-{
-  "v": 1,
-  "type": "join",
-  "tripId": 1
-}
+{ "v": 1, "type": "join", "tripId": 1 }
 ```
+```json
+{ "v": 1, "type": "join", "shuttleTripId": 1 }
+```
+A user who is not the driver, a booked rider (held/confirmed) or an admin of the trip's company is
+closed with `4403`.
 
 ### 3.2 GPS Location Ingestion (Driver / Rider)
 ```json
@@ -142,24 +146,47 @@ Relayed to all participants in `trip:{tripId}` within ≤ 500ms:
 }
 ```
 
-### 4.3 Deviation Alert (Anomaly Escalation)
-Broadcast when the vehicle deviates from `safety.route_boundaries`:
+### 4.3 Route Deviation (escalation ladder)
+Evaluated on every driver fix against the published corridor (`safety.route_boundaries`); a trip
+without a corridor has no deviation detection. Thresholds: **mild ≥ 250 m**, **severe ≥ 1000 m**,
+with hysteresis (consecutive normal fixes are required to step back down).
+
+When the ladder changes state, the trip room receives `type: "anomaly"` with the new state in
+lower case: `normal`, `warning`, `admin_alert` or `auto_sos`.
 ```json
-{
-  "v": 1,
-  "type": "deviation",
-  "tripId": 1,
-  "level": "warning",
-  "distanceM": 320.5,
-  "mildThresholdM": 250,
-  "severeThresholdM": 1000,
-  "consecutivePoints": 3,
-  "timestamp": "2026-10-15T08:30:03.000Z"
-}
+{ "v": 1, "type": "anomaly", "tripId": 1, "level": "warning",
+  "distanceM": 320.5, "consecutivePoints": 3, "timestamp": "2026-10-15T08:30:03.000Z" }
 ```
 
-### 4.4 Emergency SOS Notification
-Broadcast to trip room and `company-admins`:
+On `admin_alert` the event is logged in `safety.anomaly_log` and `company-admins:<companyId>` also
+receives:
+```json
+{ "v": 1, "type": "admin_alert", "anomalyId": 41, "tripId": 1, "userId": 2, "level": "admin_alert",
+  "distanceM": 1180.2, "lat": 6.9042, "lng": 79.9547, "timestamp": "2026-10-15T08:31:10.000Z" }
+```
+On `auto_sos` an SOS with `trigger: "auto_anomaly"` is opened (see 4.4); there is no separate
+deviation message.
+
+> Earlier drafts of this document described a `type: "deviation"` message with threshold fields.
+> The server has never sent it; clients must handle `anomaly` / `admin_alert` as above.
+
+### 4.3a Stall and Trip End
+Both come from the movement detector, on GPS timestamps (not wall-clock timers).
+
+| Message | When | Rooms |
+|---|---|---|
+| `anomaly`, `level: "stall"` | Vehicle stationary (< 1 m/s, within 40 m) for `STALL_MIN_DURATION_SEC` (300 s). Logged. Fields: `anomalyId`, `stationarySec`, `lat`, `lng` | trip room; admins get it as `admin_alert` with `userId` |
+| `anomaly`, `level: "stall_cleared"` | Moving again after a stall. Fields: `stationarySec` | trip room |
+| `trip_end` | Within 150 m of the corridor terminus and stationary for 60 s. The trip is marked completed. Fields: `distanceToTerminusM` | trip room and admins |
+
+```json
+{ "v": 1, "type": "trip_end", "tripId": 1, "distanceToTerminusM": 42.7, "timestamp": "2026-10-15T09:02:00.000Z" }
+```
+
+### 4.4 Emergency SOS
+Opened manually (`POST /safety/sos`, or the `sos` socket message) or automatically by the
+deviation ladder. The trip room receives `type: "sos"`; `company-admins:<companyId>` receives the
+same payload as `type: "sos_admin_alert"` (a trip-less SOS goes to admins only):
 ```json
 {
   "v": 1,
@@ -167,12 +194,23 @@ Broadcast to trip room and `company-admins`:
   "eventId": 14,
   "tripId": 1,
   "userId": 5,
+  "userName": "Kasun Wijesinghe",
   "trigger": "manual",
   "lat": 6.9042,
   "lng": 79.9547,
-  "timestamp": "2026-10-15T08:30:15.000Z",
-  "status": "open"
+  "status": "open",
+  "note": "SOS raised from live tracking screen",
+  "timestamp": "2026-10-15T08:30:15.000Z"
 }
+```
+`trigger` is `manual` or `auto_anomaly`. `lat`/`lng` are `null` when no position was sent (a
+request with only one of them is rejected with 400). Only one SOS per user per trip can be open; a
+repeat press returns the open event instead of broadcasting again.
+
+When an admin acknowledges or resolves it, both the trip room and the admins receive:
+```json
+{ "v": 1, "type": "sos_status", "eventId": 14, "tripId": 1, "status": "acknowledged",
+  "resolvedAt": null, "timestamp": "2026-10-15T08:31:02.000Z" }
 ```
 
 ### 4.4a Watchdog Alerts (signal lost / overdue)

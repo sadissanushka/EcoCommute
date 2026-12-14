@@ -171,6 +171,18 @@ services:
       SMTP_PASS: ${SMTP_PASS:-}
       MAIL_FROM: ${MAIL_FROM:-EcoCommute Safety <no-reply@ecocommute.local>}
       TRACKING_RETENTION_DAYS: ${TRACKING_RETENTION_DAYS:-30}
+      # Detector / watchdog tuning and OTP abuse limits (see services/safety/.env.example)
+      STALL_MIN_DURATION_SEC: ${STALL_MIN_DURATION_SEC:-300}
+      SIGNAL_LOST_SEC: ${SIGNAL_LOST_SEC:-120}
+      OVERDUE_GRACE_MIN: ${OVERDUE_GRACE_MIN:-15}
+      WATCHDOG_LOOKBACK_MIN: ${WATCHDOG_LOOKBACK_MIN:-360}
+      WATCHDOG_INTERVAL_MS: ${WATCHDOG_INTERVAL_MS:-30000}
+      OTP_IP_WINDOW_MS: ${OTP_IP_WINDOW_MS:-900000}
+      OTP_IP_REQUEST_MAX: ${OTP_IP_REQUEST_MAX:-10}
+      OTP_IP_CONFIRM_MAX: ${OTP_IP_CONFIRM_MAX:-30}
+      OTP_EMAIL_GUESS_BUDGET: ${OTP_EMAIL_GUESS_BUDGET:-15}
+      OTP_EMAIL_GUESS_WINDOW_MIN: ${OTP_EMAIL_GUESS_WINDOW_MIN:-60}
+      TRUST_PROXY: ${TRUST_PROXY:-loopback, linklocal, uniquelocal}
     ports:
       - "14400:4400"
     healthcheck:
