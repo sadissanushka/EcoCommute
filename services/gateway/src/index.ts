@@ -68,6 +68,9 @@ function buildProxy(target: string, pathFilter: string | string[], pathRewriteRu
   return createProxyMiddleware({
     target,
     changeOrigin: true,
+    // Append the caller to X-Forwarded-For so downstream services (e.g. the safety OTP limiter)
+    // see the real client instead of this gateway's container address.
+    xfwd: true,
     pathFilter,
     pathRewrite: pathRewriteRule,
     on: {
@@ -107,9 +110,10 @@ app.use(buildProxy(ROUTING_SERVICE_URL, ['/matches', '/api/v1/matches'], { '^/ap
 app.use(buildProxy(WALLET_SERVICE_URL, ['/wallet', '/api/v1/wallet']));
 app.use(buildProxy(WALLET_SERVICE_URL, ['/carbon', '/api/v1/carbon']));
 app.use(buildProxy(WALLET_SERVICE_URL, ['/fair-split', '/api/v1/fair-split']));
-app.use(buildProxy(SAFETY_SERVICE_URL, ['/safety', '/api/v1/safety']));
-app.use(buildProxy(SAFETY_SERVICE_URL, ['/otp', '/api/v1/otp']));
-app.use(buildProxy(SAFETY_SERVICE_URL, ['/sos', '/api/v1/sos']));
+// The safety service only mounts the bare paths, so strip /api/v1 like the auth/booking routes do.
+app.use(buildProxy(SAFETY_SERVICE_URL, ['/safety', '/api/v1/safety'], { '^/api/v1/safety': '/safety' }));
+app.use(buildProxy(SAFETY_SERVICE_URL, ['/otp', '/api/v1/otp'], { '^/api/v1/otp': '/otp' }));
+app.use(buildProxy(SAFETY_SERVICE_URL, ['/sos', '/api/v1/sos'], { '^/api/v1/sos': '/sos' }));
 app.use(buildProxy(ANALYTICS_SERVICE_URL, ['/analytics', '/api/v1/analytics']));
 app.use(buildProxy(ANALYTICS_SERVICE_URL, ['/gov', '/api/v1/gov']));
 
