@@ -4,8 +4,17 @@ import { z } from 'zod';
 import { pool } from '../db/pool';
 import { config } from '../config';
 import { mailerService } from '../services/mailer';
+import { createRateLimiter } from '../middleware/rateLimit';
 
 export const otpRouter = Router();
+
+// One limiter per endpoint, shared by both mount points (/otp and /safety/otp).
+export const otpRequestLimiter = createRateLimiter({
+  name: 'verification code', windowMs: config.otpIpWindowMs, max: config.otpIpRequestMax,
+});
+export const otpConfirmLimiter = createRateLimiter({
+  name: 'code confirmation', windowMs: config.otpIpWindowMs, max: config.otpIpConfirmMax,
+});
 
 const OtpRequestSchema = z.object({ email: z.string().trim().toLowerCase().email() });
 const OtpConfirmSchema = z.object({
@@ -22,6 +31,37 @@ const wrap =
   (fn: (req: Request, res: Response) => Promise<unknown>) => (req: Request, res: Response, next: NextFunction) =>
     fn(req, res).catch(next);
 
+type Queryable = { query: (text: string, params?: unknown[]) => Promise<{ rows: any[] }> };
+
+/**
+ * Wrong guesses spent on this email across all of its codes inside the rolling window, and when
+ * the oldest of them ages out. Derived from otp_requests.attempts, so it survives restarts and is
+ * shared by every replica.
+ */
+async function guessBudget(db: Queryable, email: string): Promise<{ remaining: number; retryAfterSec: number }> {
+  const r = await db.query(
+    `SELECT COALESCE(SUM(attempts), 0)::int AS used,
+            GREATEST(1, CEIL(EXTRACT(EPOCH FROM (
+              MIN(created_at) FILTER (WHERE attempts > 0) + make_interval(mins => $2::int) - now()))))::int AS retry
+     FROM safety.otp_requests
+     WHERE email = $1 AND created_at > now() - make_interval(mins => $2::int)`,
+    [email, config.otpEmailGuessWindowMin]
+  );
+  return {
+    remaining: Math.max(0, config.otpEmailGuessBudget - r.rows[0].used),
+    retryAfterSec: r.rows[0].retry ?? 1,
+  };
+}
+
+function budgetExhausted(res: Response, retryAfterSec: number) {
+  res.setHeader('Retry-After', String(retryAfterSec));
+  return res.status(429).json({
+    error: 'OTP_GUESS_BUDGET_EXHAUSTED',
+    message: `Too many incorrect codes for this email. Try again in ${Math.ceil(retryAfterSec / 60)} min.`,
+    retryAfterSec,
+  });
+}
+
 /**
  * POST /otp/request
  * Issues a 6-digit code (crypto.randomInt) for an email whose domain belongs to a registered
@@ -29,6 +69,7 @@ const wrap =
  */
 otpRouter.post(
   '/request',
+  otpRequestLimiter,
   wrap(async (req, res) => {
     const parsed = OtpRequestSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -44,6 +85,10 @@ otpRouter.post(
         message: 'This email domain is not registered for a corporate commuter programme',
       });
     }
+
+    // Issuing a fresh code must not reset the guess allowance.
+    const budget = await guessBudget(pool, email);
+    if (budget.remaining === 0) return budgetExhausted(res, budget.retryAfterSec);
 
     const recent = await pool.query(
       `SELECT EXTRACT(EPOCH FROM (now() - created_at))::int AS age_sec FROM safety.otp_requests
@@ -99,11 +144,13 @@ otpRouter.post(
 
 /**
  * POST /otp/confirm
- * Constant-time comparison against the stored HMAC; max 5 attempts per code. On success the user
+ * Constant-time comparison against the stored HMAC; max 5 attempts per code and a per-email
+ * guess budget across codes (config.otpEmailGuessBudget). On success the user
  * is recorded in safety.verified_users and core.users.corporate_verified is set.
  */
 otpRouter.post(
   '/confirm',
+  otpConfirmLimiter,
   wrap(async (req, res) => {
     const parsed = OtpConfirmSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -134,21 +181,29 @@ otpRouter.post(
           : res.status(429).json({ error: 'MAX_ATTEMPTS_EXCEEDED', message: 'Too many attempts. Request a new code.' });
       }
 
+      const budget = await guessBudget(client, email);
+      if (budget.remaining === 0) {
+        await client.query(`UPDATE safety.otp_requests SET consumed = true WHERE id = $1`, [r.id]);
+        await client.query('COMMIT');
+        return budgetExhausted(res, budget.retryAfterSec);
+      }
+
       const candidate = Buffer.from(computeOtpHmac(email, otp), 'hex');
       const stored = Buffer.from(r.otp_hash, 'hex');
       const ok = candidate.length === stored.length && crypto.timingSafeEqual(candidate, stored);
 
       if (!ok) {
         const attempts = r.attempts + 1;
+        const remaining = Math.max(0, Math.min(config.maxOtpAttempts - attempts, budget.remaining - 1));
         await client.query(
-          `UPDATE safety.otp_requests SET attempts = $2::int, consumed = ($2::int >= $3::int) WHERE id = $1`,
-          [r.id, attempts, config.maxOtpAttempts]
+          `UPDATE safety.otp_requests SET attempts = $2::int, consumed = $3::boolean WHERE id = $1`,
+          [r.id, attempts, remaining === 0]
         );
         await client.query('COMMIT');
         return res.status(400).json({
           error: 'INVALID_OTP',
           message: 'The code is incorrect',
-          attemptsRemaining: Math.max(0, config.maxOtpAttempts - attempts),
+          attemptsRemaining: remaining,
         });
       }
 

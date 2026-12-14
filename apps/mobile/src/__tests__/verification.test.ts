@@ -36,6 +36,12 @@ describe('Module 4: corporate email verification helpers', () => {
     expect(cooldownFromError(null)).toBe(0);
   });
 
+  test('a spent per-email guess budget also locks the resend button', () => {
+    expect(cooldownFromError({ code: 'OTP_GUESS_BUDGET_EXHAUSTED', details: { retryAfterSec: 1800 } })).toBe(1800);
+    expect(otpErrorMessage({ code: 'OTP_GUESS_BUDGET_EXHAUSTED' })).toMatch(/Too many incorrect codes/);
+    expect(otpErrorMessage({ code: 'OTP_GUESS_BUDGET_EXHAUSTED', message: 'Try again in 30 min.' })).toBe('Try again in 30 min.');
+  });
+
   test('maps safety-service OTP errors to user-facing messages', () => {
     expect(otpErrorMessage({ code: 'INVALID_OTP', details: { attemptsRemaining: 2 } })).toBe(
       'That code is incorrect. 2 attempts left.'

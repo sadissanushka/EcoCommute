@@ -20,12 +20,15 @@ export function isCompleteOtp(code: string): boolean {
   return /^\d{6}$/.test(code);
 }
 
+const COOLDOWN_CODES = new Set(['RATE_LIMIT_EXCEEDED', 'OTP_GUESS_BUDGET_EXHAUSTED']);
+
 /**
- * Seconds until another code may be requested, from a parsed API error of POST /otp/request
- * (429 RATE_LIMIT_EXCEEDED carries retryAfterSec). Returns 0 when the error is not a cooldown.
+ * Seconds until another code may be requested, from a parsed API error of the OTP endpoints
+ * (429 RATE_LIMIT_EXCEEDED / OTP_GUESS_BUDGET_EXHAUSTED carry retryAfterSec). Returns 0 when the
+ * error is not a cooldown.
  */
 export function cooldownFromError(err: { code?: string; details?: Record<string, any> } | null | undefined): number {
-  if (!err || err.code !== 'RATE_LIMIT_EXCEEDED') return 0;
+  if (!err || !err.code || !COOLDOWN_CODES.has(err.code)) return 0;
   const sec = Number(err.details?.retryAfterSec);
   return Number.isFinite(sec) && sec > 0 ? Math.ceil(sec) : 0;
 }
@@ -47,6 +50,8 @@ export function otpErrorMessage(err: { code?: string; message?: string; details?
       return 'Your email domain is not registered with a corporate commuter programme. Contact your company admin.';
     case 'RATE_LIMIT_EXCEEDED':
       return err.message || 'Please wait before requesting another code.';
+    case 'OTP_GUESS_BUDGET_EXHAUSTED':
+      return err.message || 'Too many incorrect codes for this email. Please try again later.';
     default:
       return err.message || 'Something went wrong. Please try again.';
   }

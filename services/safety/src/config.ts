@@ -18,6 +18,18 @@ export const config = {
   otpTtlMinutes: 10,
   maxOtpAttempts: 5,
   otpResendCooldownSec: 60,
+  // Per-client-IP limits on the unauthenticated OTP endpoints (0 disables). The per-email
+  // cooldown above does not stop one client from spraying many addresses or codes.
+  otpIpWindowMs: int(process.env.OTP_IP_WINDOW_MS, 15 * 60 * 1000),
+  otpIpRequestMax: int(process.env.OTP_IP_REQUEST_MAX, 10),
+  otpIpConfirmMax: int(process.env.OTP_IP_CONFIRM_MAX, 30),
+  // Wrong guesses allowed per email across all of its codes in a rolling window. Without it a new
+  // code every cooldown period gives 5 fresh guesses each time (~300/hour).
+  otpEmailGuessBudget: int(process.env.OTP_EMAIL_GUESS_BUDGET, 15),
+  otpEmailGuessWindowMin: int(process.env.OTP_EMAIL_GUESS_WINDOW_MIN, 60),
+  // Which proxy hops may set X-Forwarded-For (Express 'trust proxy'). The default trusts the
+  // gateway on the Docker network and loopback, never public addresses.
+  trustProxy: process.env.TRUST_PROXY || 'loopback, linklocal, uniquelocal',
 
   // Outbound mail (Nodemailer). When SMTP_HOST is unset the mailer writes messages to the
   // service log instead of sending them, and says so loudly at startup.

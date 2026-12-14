@@ -104,6 +104,9 @@ export const VerifyEmailScreen = ({ navigation, route }: Props) => {
         { text: 'OK', onPress: done },
       ]);
     } catch (err: any) {
+      // A spent guess budget burns the code; keep "Resend" locked until the server will issue one.
+      const wait = cooldownFromError(err);
+      if (wait > 0) setResendAt(Date.now() + wait * 1000);
       setError(otpErrorMessage(err));
       setCode('');
     } finally {

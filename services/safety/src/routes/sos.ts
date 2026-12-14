@@ -10,12 +10,18 @@ const wrap =
   (fn: (req: Request, res: Response) => Promise<unknown>) => (req: Request, res: Response, next: NextFunction) =>
     fn(req, res).catch(next);
 
-const TriggerSosSchema = z.object({
-  tripId: z.number().int().positive().optional(),
-  lat: z.number().min(-90).max(90).optional(),
-  lng: z.number().min(-180).max(180).optional(),
-  note: z.string().max(500).optional(),
-});
+const TriggerSosSchema = z
+  .object({
+    tripId: z.number().int().positive().optional(),
+    lat: z.number().min(-90).max(90).optional(),
+    lng: z.number().min(-180).max(180).optional(),
+    note: z.string().max(500).optional(),
+  })
+  // A lone lat or lng used to be dropped silently, so responders got "no GPS position" for a
+  // client that believed it had sent one. Reject it so the client bug surfaces instead.
+  .refine((b) => (b.lat === undefined) === (b.lng === undefined), {
+    message: 'lat and lng must be sent together',
+  });
 
 const ResolveSosSchema = z.object({ note: z.string().trim().min(3).max(1000) });
 
