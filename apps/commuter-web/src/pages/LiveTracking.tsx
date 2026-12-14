@@ -29,6 +29,8 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
   const [tripDetails, setTripDetails] = useState<ShuttleTrip | null>(null);
   const [availableTrips, setAvailableTrips] = useState<ShuttleTrip[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  // A failed bookings load must not look like "you have no bookings".
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Geolocation state
   const [geoPermission, setGeoPermission] = useState<
@@ -107,12 +109,21 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
 
     async function loadData() {
       try {
-        const [bookings, trips] = await Promise.all([
-          bookingApi.getMyBookings().catch(() => [] as MyBooking[]),
-          bookingApi.getTrips().catch(() => [] as ShuttleTrip[]),
-        ]);
+        let bookings: MyBooking[];
+        let trips: ShuttleTrip[];
+        try {
+          [bookings, trips] = await Promise.all([
+            bookingApi.getMyBookings(),
+            // The trip list only feeds the selector, so the page still works without it.
+            bookingApi.getTrips().catch(() => [] as ShuttleTrip[]),
+          ]);
+        } catch (err: any) {
+          if (isMounted) setLoadError(err?.message || 'Could not load your bookings');
+          return;
+        }
 
         if (!isMounted) return;
+        setLoadError(null);
 
         setMyBookings(bookings);
         setAvailableTrips(trips);
@@ -514,14 +525,14 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <span className="text-xs font-bold text-on-surface">
-                  {tripDetails?.routeName || activeBooking?.routeName || (activeTripId ? 'Shuttle trip' : 'No active trip')}
+                  {tripDetails?.routeName || activeBooking?.routeName || (activeTripId ? 'Shuttle trip' : isLoading || loadError ? 'Live tracking' : 'No active trip')}
                 </span>
                 <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-surface-container-high text-on-surface-variant font-medium">
                   {activeTripId ? `Trip #${activeTripId}` : '—'}
                 </span>
               </div>
               <div className="text-[10px] text-on-surface-variant flex items-center gap-2">
-                <span>{!activeTripId ? 'Book a shuttle to enable live tracking' : accessDenied ? 'Live tracking is only available on trips you have booked' : sessionExpired ? 'Your session expired: sign in again to resume live tracking' : wsConnected ? 'Live tracking connected' : 'Connecting…'}</span>
+                <span role="status">{isLoading ? 'Loading your trips…' : loadError ? `Could not load your trips: ${loadError}` : !activeTripId ? 'Book a shuttle to enable live tracking' : accessDenied ? 'Live tracking is only available on trips you have booked' : sessionExpired ? 'Your session expired: sign in again to resume live tracking' : wsConnected ? 'Live tracking connected' : 'Connecting…'}</span>
                 {participantsCount > 0 && <span>· {participantsCount} in room</span>}
               </div>
             </div>

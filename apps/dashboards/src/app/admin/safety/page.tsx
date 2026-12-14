@@ -91,6 +91,18 @@ function describeLive(msg: any): FeedItem | null {
   }
 }
 
+/**
+ * Shown instead of an empty state until the first successful load. On a safety console an empty
+ * list means "all clear", so it must never be shown for data that was not fetched.
+ */
+function NotLoaded({ failed, what }: { failed: boolean; what: string }) {
+  return (
+    <p role="status" className="px-5 py-8 text-sm text-center text-slate-600 dark:text-slate-400">
+      {failed ? `Could not load ${what}. Use Refresh to try again.` : `Loading ${what}…`}
+    </p>
+  );
+}
+
 function SignIn({ onSignedIn }: { onSignedIn: (s: AdminSession) => void }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -151,6 +163,8 @@ export default function SafetyCenterPage() {
   const [wsState, setWsState] = useState<'connecting' | 'live' | 'offline'>('offline');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  // True once a refresh has succeeded for this session; until then empty lists mean "unknown".
+  const [loaded, setLoaded] = useState(false);
   const [resolving, setResolving] = useState<{ id: number; note: string } | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -168,6 +182,7 @@ export default function SafetyCenterPage() {
     setLiveTrips([]);
     setSelectedTrip(null);
     setFeed([]);
+    setLoaded(false);
     setError(reason ?? null);
   }, []);
 
@@ -191,6 +206,7 @@ export default function SafetyCenterPage() {
       setSos(events);
       setAnomalies(logs);
       setLiveTrips(trips);
+      setLoaded(true);
       setError(null);
     } catch (err) {
       handleError(err);
@@ -375,8 +391,10 @@ export default function SafetyCenterPage() {
             {corridorNote && <p className="text-xs text-amber-700 dark:text-amber-300">{corridorNote}</p>}
           </div>
           <div>
-            <h3 className="text-xs font-semibold uppercase text-slate-500 mb-2">Tracked trips ({liveTrips.length})</h3>
-            {liveTrips.length === 0 ? (
+            <h3 className="text-xs font-semibold uppercase text-slate-500 mb-2">Tracked trips {loaded ? `(${liveTrips.length})` : ''}</h3>
+            {!loaded ? (
+              <NotLoaded failed={!!error && !loading} what="tracked trips" />
+            ) : liveTrips.length === 0 ? (
               <p className="text-sm text-slate-600 dark:text-slate-400">No trips have streamed a GPS fix recently.</p>
             ) : (
               <ul className="flex flex-col gap-2 max-h-[390px] overflow-y-auto">
@@ -423,12 +441,16 @@ export default function SafetyCenterPage() {
               <Siren className="w-5 h-5 text-red-600" />
               <h2 className="font-semibold text-slate-900 dark:text-white">Active SOS</h2>
             </div>
-            <span className={`text-xs font-bold px-2 py-0.5 rounded-md ${openCount ? 'bg-red-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`}>
-              {openCount} unacknowledged
-            </span>
+            {loaded && (
+              <span className={`text-xs font-bold px-2 py-0.5 rounded-md ${openCount ? 'bg-red-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`}>
+                {openCount} unacknowledged
+              </span>
+            )}
           </header>
 
-          {sos.length === 0 ? (
+          {!loaded ? (
+            <NotLoaded failed={!!error && !loading} what="SOS events" />
+          ) : sos.length === 0 ? (
             <div className="px-5 py-10 text-center text-sm text-slate-600 dark:text-slate-400">
               <CheckCircle2 className="w-8 h-8 mx-auto mb-2 text-green-700" />
               No open SOS events. New alerts appear here instantly.
@@ -521,7 +543,9 @@ export default function SafetyCenterPage() {
             ))}
           </select>
         </header>
-        {anomalies.length === 0 ? (
+        {!loaded ? (
+          <NotLoaded failed={!!error && !loading} what="detector events" />
+        ) : anomalies.length === 0 ? (
           <p className="px-5 py-8 text-sm text-center text-slate-600 dark:text-slate-400">
             No detector events recorded{levelFilter ? ' for this filter' : ''}.
           </p>
