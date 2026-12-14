@@ -66,6 +66,21 @@ describe('SOS trigger, acknowledgement and resolution', () => {
     expect(res.body.event.id).toBe(sosId);
   });
 
+  it.each([
+    ['lat without lng', { lat: 6.9 }],
+    ['lng without lat', { lng: 79.86 }],
+    ['latitude out of range', { lat: 91, lng: 79.86 }],
+    ['longitude out of range', { lat: 6.9, lng: -181 }],
+    ['non-numeric coordinates', { lat: '6.9', lng: '79.86' }],
+  ])('rejects %s with 400 and opens nothing', async (_label, coords) => {
+    const before = await pool.query(`SELECT count(*)::int AS n FROM safety.sos_events WHERE user_id = $1`, [USERS.driver.id]);
+    const res = await request(app).post('/safety/sos').set('Authorization', `Bearer ${tokenFor(USERS.driver)}`).send({ tripId, ...coords });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('INVALID_INPUT');
+    const after = await pool.query(`SELECT count(*)::int AS n FROM safety.sos_events WHERE user_id = $1`, [USERS.driver.id]);
+    expect(after.rows[0].n).toBe(before.rows[0].n);
+  });
+
   it('accepts an SOS without GPS coordinates', async () => {
     const res = await request(app).post('/safety/sos').set('Authorization', `Bearer ${tokenFor(USERS.driver)}`).send({ tripId });
     expect(res.status).toBe(201);
