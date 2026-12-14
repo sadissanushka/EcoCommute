@@ -485,3 +485,20 @@ CREATE TABLE IF NOT EXISTS safety.trip_contact_notifications (
   sent_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (trip_id, user_id, kind)
 );
+
+-- Shuttle trips mirrored into core.trips for tracking, and one open SOS per user per trip
+-- (migration 202611291000__safety__link_shuttle_trips_and_sos_dedup.sql). Without this a fresh
+-- Compose database cannot join or track any shuttle trip.
+ALTER TABLE core.trips ADD COLUMN IF NOT EXISTS shuttle_trip_id BIGINT;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'trips_shuttle_trip_id_fkey') THEN
+    ALTER TABLE core.trips
+      ADD CONSTRAINT trips_shuttle_trip_id_fkey
+      FOREIGN KEY (shuttle_trip_id) REFERENCES booking.shuttle_trips(id) ON DELETE CASCADE;
+  END IF;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_core_trips_shuttle_trip_id
+  ON core.trips (shuttle_trip_id) WHERE shuttle_trip_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_sos_open_per_user_trip
+  ON safety.sos_events (user_id, trip_id) WHERE status = 'open' AND trip_id IS NOT NULL;
