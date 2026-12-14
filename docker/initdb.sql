@@ -48,9 +48,12 @@ CREATE TABLE IF NOT EXISTS core.users (
   gender TEXT,
   phone TEXT,
   corporate_verified BOOLEAN NOT NULL DEFAULT false,
+  preferences_json JSONB NOT NULL DEFAULT '{}'::jsonb, -- auth-service settings (GET/PATCH /auth/me)
   created_at TIMESTAMPTZ DEFAULT now(),
   updated_at TIMESTAMPTZ DEFAULT now()
 );
+-- Databases created before the column existed (initdb only runs on an empty volume).
+ALTER TABLE core.users ADD COLUMN IF NOT EXISTS preferences_json JSONB NOT NULL DEFAULT '{}'::jsonb;
 CREATE INDEX IF NOT EXISTS idx_core_users_company ON core.users(company_id);
 CREATE INDEX IF NOT EXISTS idx_core_users_role ON core.users(role);
 
