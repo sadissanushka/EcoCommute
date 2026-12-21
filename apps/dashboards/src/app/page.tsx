@@ -20,10 +20,10 @@ export default function HomePage() {
           {/* Admin Portal Card */}
           <Link
             href="/admin"
-            className="group bg-slate-900 border border-slate-800 hover:border-emerald-500/50 rounded-2xl p-6 transition duration-200 hover:shadow-xl hover:shadow-emerald-500/5 flex flex-col justify-between"
+            className="group bg-slate-900 border border-slate-800 hover:border-emerald-600 rounded-2xl p-6 transition duration-200 flex flex-col justify-between"
           >
             <div>
-              <div className="w-12 h-12 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 font-bold mb-4 group-hover:scale-105 transition-transform">
+              <div className="w-12 h-12 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 font-bold mb-4">
                 ESG
               </div>
               <h2 className="text-xl font-bold text-white group-hover:text-emerald-400 transition-colors">
@@ -41,10 +41,10 @@ export default function HomePage() {
           {/* Government Portal Card */}
           <Link
             href="/gov"
-            className="group bg-slate-900 border border-slate-800 hover:border-blue-500/50 rounded-2xl p-6 transition duration-200 hover:shadow-xl hover:shadow-blue-500/5 flex flex-col justify-between"
+            className="group bg-slate-900 border border-slate-800 hover:border-blue-600 rounded-2xl p-6 transition duration-200 flex flex-col justify-between"
           >
             <div>
-              <div className="w-12 h-12 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400 font-bold mb-4 group-hover:scale-105 transition-transform">
+              <div className="w-12 h-12 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400 font-bold mb-4">
                 DP
               </div>
               <h2 className="text-xl font-bold text-white group-hover:text-blue-400 transition-colors">

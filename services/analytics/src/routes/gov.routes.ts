@@ -54,12 +54,37 @@ govRouter.get('/noise-profile', requireRole(['policymaker', 'admin']), (req: Req
 govRouter.get('/flows', requireRole(['policymaker', 'admin']), async (req: Request, res: Response) => {
   try {
     const principalId = `user_${req.user!.userId}`;
-    const epsilon = Math.max(0.1, Math.min(5.0, parseFloat((req.query.epsilon as string) || '1.0')));
-    const kThreshold = Math.max(2, parseInt((req.query.k as string) || '5', 10));
+    const rawEpsilon = req.query.epsilon !== undefined ? Number(req.query.epsilon) : 1.0;
+    const rawK = req.query.k !== undefined ? Number(req.query.k) : 5;
+    if (!Number.isFinite(rawEpsilon) || rawEpsilon <= 0) {
+      res.status(400).json({
+        error: { code: 'VALIDATION_ERROR', message: 'epsilon must be a positive finite number', details: {} },
+      });
+      return;
+    }
+    if (!Number.isInteger(rawK) || rawK < 2) {
+      res.status(400).json({
+        error: { code: 'VALIDATION_ERROR', message: 'k threshold must be an integer >= 2', details: {} },
+      });
+      return;
+    }
+
+    const fromDate = (req.query.from as string) || '2026-01-01';
+    const toDate = (req.query.to as string) || new Date().toISOString().slice(0, 10);
+    const isoRe = /^\d{4}-\d{2}-\d{2}$/;
+    if (!isoRe.test(fromDate) || !isoRe.test(toDate) || fromDate > toDate) {
+      res.status(400).json({
+        error: { code: 'INVALID_DATE_RANGE', message: 'Invalid from/to date range', details: {} },
+      });
+      return;
+    }
+
+    const epsilon = Math.max(0.1, Math.min(5.0, rawEpsilon));
+    const kThreshold = rawK;
 
     const queryParams = {
-      from: req.query.from || '2026-07-01',
-      to: req.query.to || '2026-09-30',
+      from: fromDate,
+      to: toDate,
       kThreshold,
     };
 
@@ -148,7 +173,11 @@ govRouter.get('/flows', requireRole(['policymaker', 'admin']), async (req: Reque
     }
 
     res.status(500).json({
-      error: { code: 'GOV_FLOWS_ERROR', message: err.message, details: {} },
+      error: {
+        code: 'GOV_FLOWS_ERROR',
+        message: process.env.NODE_ENV === 'production' ? 'Failed to query anonymized commute flows' : err.message,
+        details: {},
+      },
     });
   }
 });

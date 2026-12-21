@@ -42,8 +42,8 @@ export function generateSecureUniform(): number {
  * X = -b * sgn(U - 0.5) * ln(1 - 2 * |U - 0.5|)
  */
 export function sampleLaplaceNoise(scale: number): number {
-  if (scale <= 0) {
-    throw new RangeError(`Laplace scale parameter b must be strictly positive: ${scale}`);
+  if (!Number.isFinite(scale) || scale <= 0) {
+    throw new RangeError(`Laplace scale parameter b must be finite and strictly positive: ${scale}`);
   }
 
   const u = generateSecureUniform();
@@ -94,7 +94,8 @@ export function privatizeCount(
   epsilon: number,
   userCapC = 2
 ): { noisyCount: number; noiseAdded: number } {
-  if (trueCount < 0) throw new RangeError('True count cannot be negative');
+  if (!Number.isFinite(trueCount) || trueCount < 0) throw new RangeError('True count cannot be negative');
+  if (!Number.isFinite(epsilon) || epsilon <= 0) throw new RangeError('Epsilon must be strictly positive');
 
   const sensitivity = userCapC; // User-level DP: adding/removing one user changes count by at most C
   const scale = sensitivity / epsilon;
@@ -120,7 +121,8 @@ export function privatizeSum(
   maxClampB = 50.0, // e.g. max 50 km per commute leg
   userCapC = 2
 ): { noisySum: number; noiseAdded: number } {
-  if (trueSum < 0) throw new RangeError('True sum cannot be negative');
+  if (!Number.isFinite(trueSum) || trueSum < 0) throw new RangeError('True sum cannot be negative');
+  if (!Number.isFinite(epsilon) || epsilon <= 0) throw new RangeError('Epsilon must be strictly positive');
 
   const sensitivity = userCapC * maxClampB;
   const scale = sensitivity / epsilon;
