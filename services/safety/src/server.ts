@@ -6,7 +6,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import url from 'url';
 import { config } from './config';
 import { healthRouter } from './routes/health';
-import { ticketRouter, redeemTicket, verifyJwtToken } from './routes/ticket';
+import { ticketRouter, redeemTicket, verifyJwtToken, isCorporateVerified } from './routes/ticket';
 import { otpRouter } from './routes/otp';
 import { sosRouter } from './routes/sos';
 import { AuthUser } from './types';
@@ -99,6 +99,7 @@ server.on('upgrade', (request, socket, head) => {
         email: ticketData.email,
         role: ticketData.role,
         companyId: ticketData.companyId,
+        corporateVerified: ticketData.corporateVerified === true,
       };
     }
   }
@@ -120,6 +121,13 @@ server.on('upgrade', (request, socket, head) => {
 
   if (!user) {
     socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+
+  // Live GPS rooms are limited to accounts that completed corporate email OTP verification.
+  if (!isCorporateVerified(user)) {
+    socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
     socket.destroy();
     return;
   }

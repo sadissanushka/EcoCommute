@@ -24,7 +24,13 @@ describe('Step 1.2 & 1.3: Real-Time WebSocket Server & Two-Client Demo Suite', (
     await pool.end();
   });
 
-  function createTestTicket(userId: number, email: string, role: any, companyId: number): string {
+  function createTestTicket(
+    userId: number,
+    email: string,
+    role: any,
+    companyId: number,
+    corporateVerified = true
+  ): string {
     const ticket = `test-ticket-${userId}-${Date.now()}`;
     ticketStore.set(ticket, {
       ticket,
@@ -32,6 +38,7 @@ describe('Step 1.2 & 1.3: Real-Time WebSocket Server & Two-Client Demo Suite', (
       email,
       role,
       companyId,
+      corporateVerified,
       expiresAt: Date.now() + 30000,
     });
     return ticket;
@@ -45,9 +52,33 @@ describe('Step 1.2 & 1.3: Real-Time WebSocket Server & Two-Client Demo Suite', (
     });
   });
 
+  it('rejects handshake for an unverified JWT (bearer.<jwt>) with HTTP 403', (done) => {
+    const token = jwt.sign(
+      { id: 5, email: 'emp1@syscolabs.com', role: 'employee', companyId: 1, corporateVerified: false },
+      config.jwtSecret,
+      { expiresIn: '1h' }
+    );
+    const ws = new WebSocket(`ws://localhost:${serverPort}/ws`, [`access_token`, `bearer.${token}`]);
+    ws.on('open', () => done(new Error('Unverified user should not be able to open a WebSocket')));
+    ws.on('error', (err: any) => {
+      expect(err.message).toMatch(/403/);
+      done();
+    });
+  });
+
+  it('rejects handshake for an unverified ticket with HTTP 403', (done) => {
+    const ticket = createTestTicket(5, 'emp1@syscolabs.com', 'employee', 1, false);
+    const ws = new WebSocket(`ws://localhost:${serverPort}/ws?ticket=${ticket}`);
+    ws.on('open', () => done(new Error('Unverified ticket should not open a WebSocket')));
+    ws.on('error', (err: any) => {
+      expect(err.message).toMatch(/403/);
+      done();
+    });
+  });
+
   it('authenticates via Sec-WebSocket-Protocol (bearer.<jwt>) and responds to ping', (done) => {
     const token = jwt.sign(
-      { id: 2, email: 'driver1@syscolabs.com', role: 'driver', companyId: 1 },
+      { id: 2, email: 'driver1@syscolabs.com', role: 'driver', companyId: 1, corporateVerified: true },
       config.jwtSecret,
       { expiresIn: '1h' }
     );
