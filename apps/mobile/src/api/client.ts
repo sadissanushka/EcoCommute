@@ -168,10 +168,21 @@ export function parseApiError(error: AxiosError<ApiErrorResponse> | any): {
   details: Record<string, any>;
   status?: number;
 } {
-  if (error.response?.data?.error) {
+  const data: any = error.response?.data;
+  // The safety OTP routes return a flat envelope: { error: 'CODE', message, attemptsRemaining? }
+  if (typeof data?.error === 'string') {
+    const { error: code, message, ...rest } = data;
     return {
-      ...error.response.data.error,
-      status: error.response.status,
+      code,
+      message: message || code,
+      details: rest,
+      status: error.response?.status,
+    };
+  }
+  if (data?.error) {
+    return {
+      ...data.error,
+      status: error.response?.status,
     };
   }
   return {
@@ -180,4 +191,22 @@ export function parseApiError(error: AxiosError<ApiErrorResponse> | any): {
     details: {},
     status: error.response?.status,
   };
+}
+
+/**
+ * Rotates the session via POST /auth/refresh. The auth service re-reads
+ * core.users.corporate_verified, so the new access token reflects a completed OTP.
+ */
+export async function refreshSessionTokens(): Promise<{ accessToken: string; refreshToken: string }> {
+  const refreshToken = useAuthStore.getState().refreshToken;
+  if (!refreshToken) {
+    throw { code: 'NO_REFRESH_TOKEN', message: 'Session expired. Please sign in again.', details: {} };
+  }
+  const res = await axios.post<{ tokens: { accessToken: string; refreshToken: string } }>(
+    `${API_CONFIG.baseURL}/auth/refresh`,
+    { refreshToken },
+    { timeout: API_CONFIG.timeout }
+  );
+  const { accessToken, refreshToken: newRefresh } = res.data.tokens;
+  return { accessToken, refreshToken: newRefresh };
 }
