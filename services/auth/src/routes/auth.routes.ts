@@ -113,14 +113,14 @@ authRouter.post('/register', async (req: Request, res: Response) => {
       return;
     }
 
-    // Validate company and verify email domain ownership if companyId provided, or resolve from domain
+    // TEMPORARY (demo): any valid email may register, including personal domains such as
+    // gmail.com. The company comes from the selected companyId if given, otherwise from a
+    // company that owns the email domain, otherwise it stays null. Access to commuter
+    // features is still gated by corporate email OTP verification (requireVerified).
     const emailDomain = email.split('@')[1]?.toLowerCase() || '';
     let resolvedCompanyId = companyId || null;
     if (resolvedCompanyId) {
-      const compCheck = await client.query(
-        'SELECT id, name, email_domains FROM core.companies WHERE id = $1',
-        [resolvedCompanyId]
-      );
+      const compCheck = await client.query('SELECT id FROM core.companies WHERE id = $1', [resolvedCompanyId]);
       if (compCheck.rows.length === 0) {
         await client.query('ROLLBACK');
         res.status(400).json({
@@ -128,20 +128,6 @@ authRouter.post('/register', async (req: Request, res: Response) => {
             code: 'INVALID_COMPANY',
             message: 'The selected company does not exist or is not authorized',
             details: { companyId: resolvedCompanyId },
-          },
-        });
-        return;
-      }
-      const allowedDomains: string[] = Array.isArray(compCheck.rows[0].email_domains)
-        ? compCheck.rows[0].email_domains.map((d: string) => String(d).toLowerCase())
-        : [];
-      if (allowedDomains.length > 0 && !allowedDomains.includes(emailDomain)) {
-        await client.query('ROLLBACK');
-        res.status(403).json({
-          error: {
-            code: 'CORPORATE_DOMAIN_MISMATCH',
-            message: 'Your email domain does not match the selected company',
-            details: {},
           },
         });
         return;
