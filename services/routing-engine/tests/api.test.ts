@@ -2,6 +2,7 @@ import request from 'supertest';
 import { RoadGraph } from '../src/graph/graph.js';
 import { createServer } from '../src/api/server.js';
 import { pool } from '../src/graph/db.js';
+import { signTestJwt } from '../src/api/auth.js';
 
 describe('Routing Engine API Endpoints', () => {
   let graph: RoadGraph;
@@ -124,12 +125,18 @@ describe('Routing Engine API Endpoints', () => {
     expect(res.body.legs).toHaveLength(2);
   });
 
-  test('POST /rides, GET /matches?rideId=..., and POST /matches/confirm operate end-to-end', async () => {
+  test('POST /rides rejects unauthenticated callers with 401 and operates end-to-end when authenticated', async () => {
+    const unauthRes = await request(app).post('/rides').send({});
+    expect(unauthRes.status).toBe(401);
+
+    const token = signTestJwt({ userId: 10, email: 'driver10@syscolabs.com', role: 'driver' });
+
     const postOffer = await request(app)
       .post('/rides')
+      .set('Authorization', `Bearer ${token}`)
       .send({
         type: 'offer',
-        userId: 'user-driver-10',
+        userId: '10',
         userName: 'Test Driver',
         origin: { lat: 6.9040, lng: 79.9540 },
         destination: { lat: 6.9344, lng: 79.8428 },
@@ -138,13 +145,33 @@ describe('Routing Engine API Endpoints', () => {
       });
     expect(postOffer.status).toBe(201);
 
-    const matchesRes = await request(app).get('/matches?rideId=req-1');
+    const postRequest = await request(app)
+      .post('/rides')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        type: 'request',
+        userId: '11',
+        userName: 'Test Rider',
+        origin: { lat: 6.8980, lng: 79.9210 },
+        destination: { lat: 6.9344, lng: 79.8428 },
+        seats: 1,
+        womenOnly: false,
+      });
+    expect(postRequest.status).toBe(201);
+
+    const offerId = postOffer.body.data.id;
+    const requestId = postRequest.body.data.id;
+
+    const matchesRes = await request(app)
+      .get(`/matches?rideId=${requestId}`)
+      .set('Authorization', `Bearer ${token}`);
     expect(matchesRes.status).toBe(200);
     expect(matchesRes.body.matchesCount).toBeGreaterThanOrEqual(1);
 
     const confirmRes = await request(app)
       .post('/matches/confirm')
-      .send({ offerId: 'offer-1', requestId: 'req-1', tripId: 1 });
+      .set('Authorization', `Bearer ${token}`)
+      .send({ offerId, requestId, tripId: 1 });
     expect(confirmRes.status).toBe(200);
     expect(confirmRes.body.match.status).toBe('confirmed');
   });

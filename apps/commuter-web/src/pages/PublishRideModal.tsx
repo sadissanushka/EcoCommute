@@ -1,10 +1,24 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { getCachedUser, routingApi } from '../api/client';
 
 interface PublishRideModalProps {
   isOpen: boolean;
   onClose: () => void;
   onPublished?: (data: any) => void;
 }
+
+const HUB_COORDS: Record<string, { lat: number; lng: number }> = {
+  'Battaramulla Junction': { lat: 6.898, lng: 79.921 },
+  'Malabe Tech Horizon': { lat: 6.904, lng: 79.954 },
+  'Rajagiriya': { lat: 6.9094, lng: 79.8961 },
+  'Kottawa Interchange': { lat: 6.841, lng: 79.965 },
+  'Moratuwa UoM': { lat: 6.7969, lng: 79.9018 },
+  'Colombo Fort CBD': { lat: 6.9344, lng: 79.8428 },
+  'Kollupitiya': { lat: 6.9065, lng: 79.851 },
+  'Barnes Place Hub': { lat: 6.9125, lng: 79.8655 },
+};
+
+const HUB_NAMES = Object.keys(HUB_COORDS);
 
 export const PublishRideModal: React.FC<PublishRideModalProps> = ({
   isOpen,
@@ -13,11 +27,26 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
 }) => {
   const [origin, setOrigin] = useState('Battaramulla Junction');
   const [destination, setDestination] = useState('Colombo Fort CBD');
-  const [departureDate, setDepartureDate] = useState('Tomorrow');
-  const [departureTime, setDepartureTime] = useState('08:15 AM');
+  const [departureDate, setDepartureDate] = useState(() => {
+    const tomorrow = new Date(Date.now() + 86400000);
+    return tomorrow.toISOString().split('T')[0];
+  });
+  const [departureTime, setDepartureTime] = useState('08:15');
   const [availableSeats, setAvailableSeats] = useState(3);
-  const [pricePerSeatLkr, setPricePerSeatLkr] = useState(250);
+  const [vehicle, setVehicle] = useState('');
   const [womenOnly, setWomenOnly] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -27,100 +56,200 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
     setDestination(temp);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (onPublished) {
-      onPublished({
-        origin,
-        destination,
-        departureDate,
-        departureTime,
-        availableSeats,
-        pricePerSeatLkr,
-        womenOnly,
-      });
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    if (!origin.trim() || !destination.trim()) {
+      setErrorMsg('Origin and destination are required.');
+      return;
     }
-    alert('Ride published successfully! Commuter matching engine active.');
-    onClose();
+    if (origin.trim().toLowerCase() === destination.trim().toLowerCase()) {
+      setErrorMsg('Origin and destination cannot be the same location.');
+      return;
+    }
+    if (!/^\d{2}:\d{2}$/.test(departureTime.trim())) {
+      setErrorMsg('Please select a valid departure time.');
+      return;
+    }
+
+    const originCoord = HUB_COORDS[origin] || HUB_COORDS['Battaramulla Junction'];
+    const destCoord = HUB_COORDS[destination] || HUB_COORDS['Colombo Fort CBD'];
+    const cachedUser = getCachedUser();
+
+    try {
+      setSubmitting(true);
+      const res = await routingApi.publishRide({
+        type: 'offer',
+        userId: String(cachedUser?.id || 1),
+        userName: cachedUser?.fullName || undefined,
+        origin: originCoord,
+        destination: destCoord,
+        timeWindowStart: `${departureDate} ${departureTime}`,
+        womenOnly,
+        seats: availableSeats,
+        vehicle: vehicle.trim() || undefined,
+      });
+
+      setSuccessMsg('Ride offer published to the routing engine.');
+      if (onPublished) {
+        onPublished({
+          id: res?.data?.id,
+          origin,
+          destination,
+          departureDate,
+          departureTime,
+          availableSeats,
+          womenOnly,
+        });
+      }
+      setTimeout(() => {
+        setSuccessMsg(null);
+        onClose();
+      }, 900);
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Failed to publish ride offer. Please check your session.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-      <div className="w-full max-w-lg bg-surface-container-lowest dark:bg-surface-container border border-outline-variant/40 rounded-2xl shadow-xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="publish-ride-title"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="w-full max-w-lg bg-surface-container-lowest border border-outline-variant/40 rounded-2xl shadow-xl overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between p-5 border-b border-outline-variant/20">
           <div className="flex items-center gap-2">
-            <span className="text-xl">🚗</span>
-            <h2 className="text-lg font-bold text-on-surface dark:text-white">Publish A Ride</h2>
+            <span className="material-symbols-outlined text-primary text-[22px]">directions_car</span>
+            <h2 id="publish-ride-title" className="text-lg font-bold text-on-surface">
+              Publish A Ride
+            </h2>
           </div>
           <button
+            type="button"
+            aria-label="Close publish ride dialog"
             onClick={onClose}
-            className="w-8 h-8 rounded-full bg-surface-container-low dark:bg-surface-container-high flex items-center justify-center text-on-surface-variant dark:text-outline-variant hover:text-on-surface"
+            className="w-8 h-8 rounded-full bg-surface-container-low flex items-center justify-center text-on-surface-variant hover:text-on-surface cursor-pointer"
           >
-            ✕
+            <span className="material-symbols-outlined text-[18px]">close</span>
           </button>
         </div>
 
         {/* Form Body */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-5">
+        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          {errorMsg && (
+            <div className="p-3 rounded-xl bg-error-container text-on-error-container text-xs font-semibold">
+              {errorMsg}
+            </div>
+          )}
+          {successMsg && (
+            <div className="p-3 rounded-xl bg-primary/10 text-primary border border-primary/20 text-xs font-semibold">
+              {successMsg}
+            </div>
+          )}
+
           {/* Origin & Destination with Swap */}
-          <div className="space-y-3 p-4 bg-surface-container-low dark:bg-surface-container-high rounded-xl relative">
+          <div className="space-y-3 p-4 bg-surface-container-low rounded-xl">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold uppercase tracking-wider text-primary">Corridor Route</span>
               <button
                 type="button"
                 onClick={handleSwap}
-                className="text-xs text-secondary font-semibold hover:underline"
+                className="text-xs text-secondary font-semibold hover:underline cursor-pointer"
               >
-                ⇅ Swap Endpoints
+                Swap Endpoints
               </button>
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               <div className="flex flex-col gap-1">
-                <label className="text-[11px] font-semibold text-on-surface-variant dark:text-outline-variant">
+                <label htmlFor="pub-origin" className="text-[11px] font-semibold text-on-surface-variant">
                   Pickup Origin
                 </label>
-                <input
-                  type="text"
+                <select
+                  id="pub-origin"
+                  required
                   value={origin}
                   onChange={(e) => setOrigin(e.target.value)}
-                  className="px-3 py-2 bg-surface-container-lowest dark:bg-surface-container border border-outline-variant/30 rounded-lg text-xs outline-none text-on-surface dark:text-white font-medium"
-                />
+                  className="px-3 py-2 bg-surface-container-lowest border border-outline-variant/30 rounded-lg text-xs outline-none text-on-surface font-medium"
+                >
+                  {HUB_NAMES.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="flex flex-col gap-1">
-                <label className="text-[11px] font-semibold text-on-surface-variant dark:text-outline-variant">
+                <label htmlFor="pub-dest" className="text-[11px] font-semibold text-on-surface-variant">
                   Workplace Destination
                 </label>
-                <input
-                  type="text"
+                <select
+                  id="pub-dest"
+                  required
                   value={destination}
                   onChange={(e) => setDestination(e.target.value)}
-                  className="px-3 py-2 bg-surface-container-lowest dark:bg-surface-container border border-outline-variant/30 rounded-lg text-xs outline-none text-on-surface dark:text-white font-medium"
-                />
+                  className="px-3 py-2 bg-surface-container-lowest border border-outline-variant/30 rounded-lg text-xs outline-none text-on-surface font-medium"
+                >
+                  {HUB_NAMES.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
           </div>
 
-          {/* Time & Seats */}
-          <div className="grid grid-cols-2 gap-4">
+          {/* Date, Time & Seats */}
+          <div className="grid grid-cols-3 gap-3">
             <div className="flex flex-col gap-1">
-              <label className="text-xs font-semibold text-on-surface dark:text-white">Departure Time</label>
+              <label htmlFor="pub-date" className="text-xs font-semibold text-on-surface">
+                Date
+              </label>
               <input
-                type="text"
-                value={departureTime}
-                onChange={(e) => setDepartureTime(e.target.value)}
-                className="px-3 py-2 bg-surface-container-low dark:bg-surface-container-high border border-outline-variant/30 rounded-lg text-xs outline-none text-on-surface dark:text-white font-medium"
+                id="pub-date"
+                type="date"
+                required
+                value={departureDate}
+                onChange={(e) => setDepartureDate(e.target.value)}
+                className="px-2.5 py-2 bg-surface-container-low border border-outline-variant/30 rounded-lg text-xs outline-none text-on-surface font-medium"
               />
             </div>
 
             <div className="flex flex-col gap-1">
-              <label className="text-xs font-semibold text-on-surface dark:text-white">Available Seats</label>
+              <label htmlFor="pub-time" className="text-xs font-semibold text-on-surface">
+                Departure
+              </label>
+              <input
+                id="pub-time"
+                type="time"
+                required
+                value={departureTime}
+                onChange={(e) => setDepartureTime(e.target.value)}
+                className="px-2.5 py-2 bg-surface-container-low border border-outline-variant/30 rounded-lg text-xs outline-none text-on-surface font-medium"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label htmlFor="pub-seats" className="text-xs font-semibold text-on-surface">
+                Seats
+              </label>
               <select
+                id="pub-seats"
                 value={availableSeats}
                 onChange={(e) => setAvailableSeats(Number(e.target.value))}
-                className="px-3 py-2 bg-surface-container-low dark:bg-surface-container-high border border-outline-variant/30 rounded-lg text-xs outline-none text-on-surface dark:text-white font-semibold"
+                className="px-2.5 py-2 bg-surface-container-low border border-outline-variant/30 rounded-lg text-xs outline-none text-on-surface font-semibold"
               >
                 {[1, 2, 3, 4].map((n) => (
                   <option key={n} value={n}>
@@ -131,13 +260,20 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
             </div>
           </div>
 
-          {/* Price & Women-Only Filter (Contract C3) */}
-          <div className="p-4 bg-surface-container-low dark:bg-surface-container-high rounded-xl space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-on-surface dark:text-white">
-                Fuel Contribution Share
-              </span>
-              <span className="text-xs font-bold text-primary">LKR {pricePerSeatLkr} / seat</span>
+          {/* Vehicle & Women-Only Filter (Contract C3) */}
+          <div className="p-4 bg-surface-container-low rounded-xl space-y-3">
+            <div className="flex flex-col gap-1">
+              <label htmlFor="pub-vehicle" className="text-xs font-semibold text-on-surface">
+                Vehicle Plate / Model (Optional)
+              </label>
+              <input
+                id="pub-vehicle"
+                type="text"
+                value={vehicle}
+                onChange={(e) => setVehicle(e.target.value)}
+                placeholder="e.g. Hybrid Sedan • WP-CAB-1234"
+                className="px-3 py-2 bg-surface-container-lowest border border-outline-variant/30 rounded-lg text-xs outline-none text-on-surface"
+              />
             </div>
 
             <label className="flex items-center gap-2 cursor-pointer pt-2 border-t border-outline-variant/20">
@@ -147,7 +283,7 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
                 onChange={(e) => setWomenOnly(e.target.checked)}
                 className="w-4 h-4 accent-primary rounded cursor-pointer"
               />
-              <span className="text-xs font-medium text-on-surface dark:text-white">
+              <span className="text-xs font-medium text-on-surface">
                 Women-Only Commute Match (Contract C3 verified)
               </span>
             </label>
@@ -158,15 +294,16 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-xs font-semibold text-on-surface-variant dark:text-outline-variant hover:text-on-surface"
+              className="px-4 py-2 text-xs font-semibold text-on-surface-variant hover:text-on-surface cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2.5 bg-primary hover:bg-primary-container text-on-primary text-xs font-bold rounded-xl shadow-sm transition"
+              disabled={submitting}
+              className="px-5 py-2.5 bg-primary hover:bg-primary-container text-on-primary text-xs font-bold rounded-xl shadow-sm transition cursor-pointer disabled:opacity-60"
             >
-              Publish Offer
+              {submitting ? 'Publishing...' : 'Publish Offer'}
             </button>
           </div>
         </form>

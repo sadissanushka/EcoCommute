@@ -5,6 +5,7 @@ import { seedColomboNetworkIntoGraph } from '../src/graph/seedColombo.js';
 import { RouteOverlapMatcher } from '../src/matching/matcher.js';
 import { createRateLimiter } from '../src/api/rateLimit.js';
 import { createServer } from '../src/api/server.js';
+import { signTestJwt } from '../src/api/auth.js';
 
 describe('Phase 4 Security & Synthetic Commuter Quality Suite', () => {
   test('maskHomeCoordinate snaps exact home coordinates to nearest road node or ~150m grid', () => {
@@ -25,20 +26,21 @@ describe('Phase 4 Security & Synthetic Commuter Quality Suite', () => {
     const graph = new RoadGraph();
     seedColomboNetworkIntoGraph(graph);
     const app = createServer(graph);
+    const token = signTestJwt({ userId: 42, email: 'emp42@syscolabs.com' });
 
     const exactHome = { lat: 6.899412, lng: 79.922911 };
     await request(app)
       .post('/rides')
+      .set('Authorization', `Bearer ${token}`)
       .send({
         type: 'request',
-        userId: 'emp-privacy-1',
         origin: exactHome,
         destination: { lat: 6.9344, lng: 79.8428 },
       });
 
-    const listRes = await request(app).get('/rides');
+    const listRes = await request(app).get('/rides').set('Authorization', `Bearer ${token}`);
     expect(listRes.status).toBe(200);
-    const created = listRes.body.requests.find((r: any) => r.userId === 'emp-privacy-1');
+    const created = listRes.body.requests.find((r: any) => r.userId === '42');
     expect(created).toBeDefined();
     expect(created.origin).not.toEqual(exactHome);
   });

@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { RoadGraph } from '../graph/graph.js';
@@ -9,10 +10,14 @@ import { RouteOverlapMatcher } from '../matching/matcher.js';
 import { MultiStopOptimizer } from '../matching/multiStop.js';
 import { LatLng, RouteLegSummary } from '../types/index.js';
 import { createRateLimiter } from './rateLimit.js';
+import { requireAuth } from './auth.js';
 
 export function createRouter(graph: RoadGraph): Router {
   const router = Router();
   const matcher = new RouteOverlapMatcher(2500, graph); // 2.5 km detour threshold limit
+  if (process.env.NODE_ENV !== 'test') {
+    void matcher.loadFromDb();
+  }
   const computeRateLimiter = createRateLimiter({
     windowMs: 60_000,
     maxRequests: Number(process.env.ROUTING_RATE_LIMIT_PER_MIN || 120),
@@ -34,29 +39,58 @@ export function createRouter(graph: RoadGraph): Router {
 
   const RideOfferSchema = z.object({
     type: z.enum(['offer', 'request']),
-    userId: z.string().min(1),
-    userName: z.string().optional(),
-    origin: z.object({ lat: z.number(), lng: z.number() }),
-    destination: z.object({ lat: z.number(), lng: z.number() }),
+    userId: z.string().min(1).optional(),
+    userName: z.string().max(120).optional(),
+    origin: LatLngPointSchema,
+    destination: LatLngPointSchema,
     timeWindowStart: z.string().optional(),
     timeWindowEnd: z.string().optional(),
     womenOnly: z.boolean().optional().default(false),
-    seats: z.number().int().positive().optional().default(1),
-    vehicle: z.string().optional(),
+    seats: z.number().int().positive().max(12).optional().default(1),
+    vehicle: z.string().max(120).optional(),
   });
 
   const MultiStopSchema = z.object({
-    origin: z.object({ id: z.string().optional(), name: z.string().optional(), lat: z.number(), lng: z.number() }),
-    destination: z.object({ id: z.string().optional(), name: z.string().optional(), lat: z.number(), lng: z.number() }).optional(),
-    stops: z.array(
-      z.object({
-        id: z.string().optional(),
-        name: z.string().optional(),
-        lat: z.number(),
-        lng: z.number(),
-        riderId: z.string().optional(),
-      })
-    ).min(1),
+    origin: LatLngPointSchema.extend({ id: z.string().optional(), name: z.string().optional() }),
+    destination: LatLngPointSchema.extend({ id: z.string().optional(), name: z.string().optional() }).optional(),
+    stops: z
+      .array(
+        LatLngPointSchema.extend({
+          id: z.string().optional(),
+          name: z.string().optional(),
+          riderId: z.string().optional(),
+        })
+      )
+      .min(1)
+      .max(20, 'Maximum 20 stops allowed per optimization request'),
+  });
+
+  const EvaluateMatchSchema = z.object({
+    offer: z.object({
+      id: z.string().min(1),
+      userId: z.string().min(1),
+      userName: z.string().optional(),
+      origin: LatLngPointSchema,
+      destination: LatLngPointSchema,
+      womenOnly: z.boolean().optional(),
+      seatsAvailable: z.number().int().nonnegative().optional(),
+      vehicle: z.string().optional(),
+    }),
+    request: z.object({
+      id: z.string().min(1),
+      userId: z.string().min(1),
+      userName: z.string().optional(),
+      origin: LatLngPointSchema,
+      destination: LatLngPointSchema,
+      womenOnly: z.boolean().optional(),
+      seatsNeeded: z.number().int().positive().optional(),
+    }),
+  });
+
+  const ConfirmMatchSchema = z.object({
+    offerId: z.string().min(1),
+    requestId: z.string().min(1),
+    tripId: z.number().int().positive(),
   });
 
   // 1. Health check & Graph Topology (Step 1.3)
@@ -178,7 +212,7 @@ export function createRouter(graph: RoadGraph): Router {
   });
 
   // 3. /rides endpoint — Create & List Ride Offers and Requests (Step 3.4)
-  router.post('/rides', async (req: Request, res: Response) => {
+  router.post('/rides', requireAuth, async (req: Request, res: Response) => {
     const parseResult = RideOfferSchema.safeParse(req.body);
     if (!parseResult.success) {
       res.status(400).json({ error: 'Invalid ride submission', details: parseResult.error.format() });
@@ -186,13 +220,14 @@ export function createRouter(graph: RoadGraph): Router {
     }
 
     const data = parseResult.data;
-    const id = `${data.type}-${Date.now()}`;
+    const authenticatedUserId = String(req.user!.userId);
+    const id = `${data.type}-${crypto.randomUUID()}`;
 
     if (data.type === 'offer') {
-      const womenOnlyResolved = await matcher.resolveWomenOnlyPreference(data.userId, data.womenOnly);
+      const womenOnlyResolved = await matcher.resolveWomenOnlyPreference(authenticatedUserId, data.womenOnly);
       const offer = {
         id,
-        userId: data.userId,
+        userId: authenticatedUserId,
         userName: data.userName || 'Corporate Driver',
         origin: data.origin,
         destination: data.destination,
@@ -204,10 +239,10 @@ export function createRouter(graph: RoadGraph): Router {
       await matcher.persistOfferToDb(offer);
       res.status(201).json({ message: 'Ride offer published successfully', data: offer });
     } else {
-      const womenOnlyResolved = await matcher.resolveWomenOnlyPreference(data.userId, data.womenOnly);
+      const womenOnlyResolved = await matcher.resolveWomenOnlyPreference(authenticatedUserId, data.womenOnly);
       const request = {
         id,
-        userId: data.userId,
+        userId: authenticatedUserId,
         userName: data.userName || 'Commuter Employee',
         origin: data.origin,
         destination: data.destination,
@@ -220,7 +255,7 @@ export function createRouter(graph: RoadGraph): Router {
     }
   });
 
-  router.get('/rides', (_req: Request, res: Response) => {
+  router.get('/rides', requireAuth, (_req: Request, res: Response) => {
     res.json({
       offers: matcher.getPublicOffers(),
       requests: matcher.getPublicRequests(),
@@ -228,7 +263,7 @@ export function createRouter(graph: RoadGraph): Router {
   });
 
   // 4. /matches endpoint — Ranked Candidate Matches with Detour Limit (Step 3.3 & 3.4)
-  router.get('/matches', computeRateLimiter, (req: Request, res: Response) => {
+  router.get('/matches', requireAuth, computeRateLimiter, (req: Request, res: Response) => {
     const { requestId, offerId, rideId, greedy } = req.query;
     const targetRideId = (rideId || requestId) as string | undefined;
 
@@ -279,13 +314,14 @@ export function createRouter(graph: RoadGraph): Router {
     });
   });
 
-  router.post('/matches', (req: Request, res: Response) => {
-    const { offer, request } = req.body;
-    if (!offer || !request) {
-      res.status(400).json({ error: 'Both offer and request objects are required to evaluate match' });
+  router.post('/matches', requireAuth, (req: Request, res: Response) => {
+    const parseResult = EvaluateMatchSchema.safeParse(req.body);
+    if (!parseResult.success) {
+      res.status(400).json({ error: 'Invalid offer/request match evaluation payload', details: parseResult.error.format() });
       return;
     }
 
+    const { offer, request } = parseResult.data;
     const evaluation = matcher.evaluateMatch(offer, request);
     if (!evaluation) {
       res.status(200).json({
@@ -302,14 +338,15 @@ export function createRouter(graph: RoadGraph): Router {
   });
 
   // 4b. Confirm match & publish route_boundaries to Module 4 Safety (Contract C2)
-  router.post('/matches/confirm', async (req: Request, res: Response) => {
-    const { offerId, requestId, tripId } = req.body || {};
-    if (!offerId || !requestId) {
-      res.status(400).json({ error: 'Both offerId and requestId are required to confirm a match' });
+  router.post('/matches/confirm', requireAuth, async (req: Request, res: Response) => {
+    const parseResult = ConfirmMatchSchema.safeParse(req.body);
+    if (!parseResult.success) {
+      res.status(400).json({ error: 'offerId, requestId, and integer tripId are required to confirm a match', details: parseResult.error.format() });
       return;
     }
 
-    const result = await matcher.confirmMatch(offerId, requestId, tripId ? Number(tripId) : undefined);
+    const { offerId, requestId, tripId } = parseResult.data;
+    const result = await matcher.confirmMatch(offerId, requestId, tripId);
     if (!result) {
       res.status(404).json({
         error: 'Could not confirm match: offer/request not found or constraints violated',
@@ -325,7 +362,7 @@ export function createRouter(graph: RoadGraph): Router {
   });
 
   // 5. /multi-stop/order endpoint — NN + 2-opt Tour Optimization (Step 3.1 & 3.2)
-  router.post('/multi-stop/order', (req: Request, res: Response) => {
+  router.post('/multi-stop/order', requireAuth, computeRateLimiter, (req: Request, res: Response) => {
     const parseResult = MultiStopSchema.safeParse(req.body);
     if (!parseResult.success) {
       res.status(400).json({ error: 'Invalid multi-stop parameters', details: parseResult.error.format() });
@@ -353,7 +390,7 @@ export function createRouter(graph: RoadGraph): Router {
   });
 
   // 6. GeoJSON export for Map Plot (Figure 6.3)
-  router.get('/graph-geojson', async (_req: Request, res: Response) => {
+  router.get('/graph-geojson', requireAuth, computeRateLimiter, async (_req: Request, res: Response) => {
     try {
       const edgeFeatures: any[] = [];
       const nodeFeatures: any[] = [];
@@ -451,7 +488,7 @@ export function createRouter(graph: RoadGraph): Router {
                         },
                       },
                       mode: { type: 'string', enum: ['distance', 'time'], default: 'distance' },
-                      algorithm: { type: 'string', enum: ['dijkstra', 'astar', 'bidirectional'], default: 'astar' },
+                      algorithm: { type: 'string', enum: ['dijkstra', 'astar', 'bidirectional'], default: 'dijkstra' },
                     },
                   },
                 },
@@ -463,15 +500,21 @@ export function createRouter(graph: RoadGraph): Router {
           },
         },
         '/rides': {
-          get: { tags: ['Matching'], summary: 'List active ride offers and commuter requests' },
-          post: { tags: ['Matching'], summary: 'Publish a ride offer or ride request' },
+          get: { tags: ['Matching'], summary: 'List active ride offers and commuter requests (requires Bearer JWT)' },
+          post: { tags: ['Matching'], summary: 'Publish a ride offer or ride request (requires Bearer JWT)' },
         },
         '/matches': {
-          get: { tags: ['Matching'], summary: 'Get ranked candidate matches for a ride request or offer' },
-          post: { tags: ['Matching'], summary: 'Evaluate match overlap, detour added, and gender filters' },
+          get: { tags: ['Matching'], summary: 'Get ranked candidate matches for a ride request or offer (requires Bearer JWT)' },
+          post: { tags: ['Matching'], summary: 'Evaluate match overlap, detour added, and gender filters (requires Bearer JWT)' },
+        },
+        '/matches/confirm': {
+          post: { tags: ['Matching'], summary: 'Confirm a candidate match and publish trip route boundary (requires Bearer JWT)' },
         },
         '/multi-stop/order': {
-          post: { tags: ['Multi-Stop'], summary: 'Optimize visiting order of multiple pickup stops using NN + 2-opt' },
+          post: { tags: ['Multi-Stop'], summary: 'Optimize visiting order of up to 20 pickup stops using NN + 2-opt (requires Bearer JWT)' },
+        },
+        '/graph-geojson': {
+          get: { tags: ['System'], summary: 'Export road network graph as GeoJSON (requires Bearer JWT)' },
         },
         '/health': {
           get: { tags: ['System'], summary: 'Health check and graph topology statistics' },

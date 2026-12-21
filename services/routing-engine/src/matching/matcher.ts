@@ -57,7 +57,6 @@ export class RouteOverlapMatcher {
   constructor(detourLimitMeters: number = 2500, graph?: RoadGraph) {
     this.detourLimitMeters = detourLimitMeters;
     this.graph = graph;
-    this.seedDefaultRides();
   }
 
   public setGraph(graph: RoadGraph): void {
@@ -72,42 +71,51 @@ export class RouteOverlapMatcher {
     this.detourLimitMeters = limitM;
   }
 
-  private seedDefaultRides(): void {
-    // Seed verified corporate ride offers along Colombo corridors
-    this.addOffer({
-      id: 'offer-1',
-      userId: 'user-sunil',
-      userName: 'Sunil Perera (Lead Eng)',
-      origin: { lat: 6.9040, lng: 79.9540 }, // Malabe
-      destination: { lat: 6.9344, lng: 79.8428 }, // Fort CBD
-      womenOnly: false,
-      seatsAvailable: 3,
-      vehicle: 'Toyota Prius (Hybrid) • WP-CAR-3912',
-      timeWindowStart: '07:45 AM',
-    });
+  /**
+   * Hydrate persisted ride offers & requests from PostgreSQL on service startup.
+   */
+  public async loadFromDb(): Promise<void> {
+    try {
+      const offersRes = await pool.query(
+        `SELECT id, user_id, ST_Y(origin::geometry) AS o_lat, ST_X(origin::geometry) AS o_lng,
+                ST_Y(destination::geometry) AS d_lat, ST_X(destination::geometry) AS d_lng,
+                recurring, women_only, created_at
+         FROM ride_offers
+         ORDER BY created_at DESC LIMIT 200`
+      );
+      for (const row of offersRes.rows) {
+        this.addOffer({
+          id: `offer-db-${row.id}`,
+          userId: String(row.user_id),
+          origin: { lat: parseFloat(row.o_lat), lng: parseFloat(row.o_lng) },
+          destination: { lat: parseFloat(row.d_lat), lng: parseFloat(row.d_lng) },
+          recurring: Boolean(row.recurring),
+          womenOnly: Boolean(row.women_only),
+          seatsAvailable: 3,
+          createdAt: row.created_at ? new Date(row.created_at).toISOString() : undefined,
+        });
+      }
 
-    this.addOffer({
-      id: 'offer-2',
-      userId: 'user-anusha',
-      userName: 'Anusha Senanayake (QA Manager)',
-      origin: { lat: 6.8410, lng: 79.9650 }, // Kottawa
-      destination: { lat: 6.9050, lng: 79.8700 }, // Colombo 07
-      womenOnly: true,
-      seatsAvailable: 2,
-      vehicle: 'Nissan Leaf (EV) • WP-EV-8842',
-      timeWindowStart: '08:15 AM',
-    });
-
-    this.addRequest({
-      id: 'req-1',
-      userId: 'user-kasun',
-      userName: 'Kasun Bandara (Dev)',
-      origin: { lat: 6.8980, lng: 79.9210 }, // Battaramulla (along Malabe-Fort corridor)
-      destination: { lat: 6.9344, lng: 79.8428 }, // Fort CBD
-      womenOnly: false,
-      seatsNeeded: 1,
-      timeWindowStart: '08:00 AM',
-    });
+      const reqsRes = await pool.query(
+        `SELECT id, user_id, ST_Y(origin::geometry) AS o_lat, ST_X(origin::geometry) AS o_lng,
+                ST_Y(destination::geometry) AS d_lat, ST_X(destination::geometry) AS d_lng,
+                created_at
+         FROM ride_requests
+         ORDER BY created_at DESC LIMIT 200`
+      );
+      for (const row of reqsRes.rows) {
+        this.addRequest({
+          id: `request-db-${row.id}`,
+          userId: String(row.user_id),
+          origin: { lat: parseFloat(row.o_lat), lng: parseFloat(row.o_lng) },
+          destination: { lat: parseFloat(row.d_lat), lng: parseFloat(row.d_lng) },
+          seatsNeeded: 1,
+          createdAt: row.created_at ? new Date(row.created_at).toISOString() : undefined,
+        });
+      }
+    } catch {
+      // Standalone mode without ride_offers/ride_requests tables
+    }
   }
 
   public addOffer(offer: RideOffer): void {
@@ -129,13 +137,16 @@ export class RouteOverlapMatcher {
    */
   public async persistOfferToDb(offer: RideOffer): Promise<void> {
     this.addOffer(offer);
-    const numericUserId = parseInt(String(offer.userId).replace(/\D/g, ''), 10) || 1;
+    const parsedId = Number(offer.userId);
+    if (!Number.isInteger(parsedId) || parsedId <= 0) {
+      return;
+    }
     try {
       await pool.query(
         `INSERT INTO ride_offers (user_id, origin, destination, recurring, women_only)
          VALUES ($1, ST_SetSRID(ST_MakePoint($2, $3), 4326), ST_SetSRID(ST_MakePoint($4, $5), 4326), $6, $7)`,
         [
-          numericUserId,
+          parsedId,
           offer.origin.lng,
           offer.origin.lat,
           offer.destination.lng,
@@ -154,13 +165,16 @@ export class RouteOverlapMatcher {
    */
   public async persistRequestToDb(req: RideRequest): Promise<void> {
     this.addRequest(req);
-    const numericUserId = parseInt(String(req.userId).replace(/\D/g, ''), 10) || 1;
+    const parsedId = Number(req.userId);
+    if (!Number.isInteger(parsedId) || parsedId <= 0) {
+      return;
+    }
     try {
       await pool.query(
         `INSERT INTO ride_requests (user_id, origin, destination)
          VALUES ($1, ST_SetSRID(ST_MakePoint($2, $3), 4326), ST_SetSRID(ST_MakePoint($4, $5), 4326))`,
         [
-          numericUserId,
+          parsedId,
           req.origin.lng,
           req.origin.lat,
           req.destination.lng,
@@ -348,8 +362,9 @@ export class RouteOverlapMatcher {
     const overlapRatio = Math.min(1.0, leg2.distanceM / Math.max(1, directDistanceM));
     const overlapPct = Math.round(Math.max(10, Math.min(98, overlapRatio * 100)));
 
-    // DEFRA 2024 Category 7 carbon avoided metric
-    const co2SavedKg = Number(((leg2.distanceM / 1000) * 0.171 * 0.72).toFixed(2));
+    // Net vehicle-km abated compared against solo vehicle baseline (0.171 kg CO2/km)
+    const netDistanceSavedKm = Math.max(0.05, (leg2.distanceM - detourAddedM) / 1000);
+    const co2SavedKg = Number((netDistanceSavedKm * 0.171).toFixed(2));
 
     const plannedPath: LatLng[] = [
       ...leg1.path,
@@ -488,16 +503,18 @@ export class RouteOverlapMatcher {
       : [offer.origin, request.origin, request.destination, offer.destination];
 
     // Build WKT LineString in PostGIS (lng lat) order
+    if (!tripId || !Number.isInteger(tripId) || tripId <= 0) {
+      return { match, routeBoundaryPublished: false };
+    }
     const wktCoords = path.map((pt) => `${pt.lng} ${pt.lat}`).join(', ');
     const lineStringWkt = `LINESTRING(${wktCoords})`;
-    const targetTripId = tripId || 1;
 
     try {
       await pool.query(
         `INSERT INTO safety.route_boundaries (trip_id, geom, mild_threshold_m, severe_threshold_m)
          VALUES ($1, ST_GeomFromText($2, 4326), 250, 1000)
          ON CONFLICT (trip_id) DO UPDATE SET geom = EXCLUDED.geom`,
-        [targetTripId, lineStringWkt]
+        [tripId, lineStringWkt]
       );
       routeBoundaryPublished = true;
     } catch {

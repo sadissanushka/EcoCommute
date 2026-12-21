@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
@@ -8,17 +8,37 @@ import {
   TouchableOpacity,
   Modal,
   Alert,
+  RefreshControl,
 } from 'react-native';
-import { Card, Button } from '../components';
+import { Card, Button, ErrorBanner } from '../components';
 import { Colors, Spacing, Typography, Radius } from '../theme';
 import { apiClient } from '../api/client';
 import { useAuthStore } from '../store/authStore';
+
+interface PublicOffer {
+  id: string;
+  userId: string;
+  userName?: string;
+  vehicle?: string;
+  seatsAvailable?: number;
+  timeWindowStart?: string;
+  womenOnly?: boolean;
+}
 
 export const RidesScreen = () => {
   const [selectedCorridor, setSelectedCorridor] = useState<string>('malabe_fort');
   const [showMatchModal, setShowMatchModal] = useState(false);
   const [isCalculating, setIsCalculating] = useState(false);
-  const [matchResult, setMatchResult] = useState<any | null>(null);
+  const [isPublishing, setIsPublishing] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [activeOffers, setActiveOffers] = useState<PublicOffer[]>([]);
+  const [matchResult, setMatchResult] = useState<{
+    distanceKm: number;
+    etaMinutes: number;
+    co2SavedKg: number;
+    corridorName: string;
+  } | null>(null);
   const [mode, setMode] = useState<'rider' | 'driver'>('rider');
 
   const user = useAuthStore((state) => state.user);
@@ -26,86 +46,136 @@ export const RidesScreen = () => {
   const CORRIDORS = [
     {
       id: 'malabe_fort',
-      name: 'Malabe Tech Horizon ➔ Colombo Fort CBD',
-      distanceKm: 14.2,
-      origin: { lat: 6.9040, lng: 79.9540, name: 'Malabe' },
-      destination: { lat: 6.9344, lng: 79.8428, name: 'Colombo Fort' },
+      name: 'Malabe Tech Horizon -> Colombo Fort CBD',
+      origin: { lat: 6.904, lng: 79.954 },
+      destination: { lat: 6.9344, lng: 79.8428 },
     },
     {
       id: 'fort_uom',
-      name: 'Colombo Fort ➔ Moratuwa UoM',
-      distanceKm: 18.2,
-      origin: { lat: 6.9344, lng: 79.8428, name: 'Colombo Fort' },
-      destination: { lat: 6.7969, lng: 79.9018, name: 'University of Moratuwa' },
+      name: 'Colombo Fort -> Moratuwa UoM',
+      origin: { lat: 6.9344, lng: 79.8428 },
+      destination: { lat: 6.7969, lng: 79.9018 },
     },
     {
       id: 'kottawa_fort',
-      name: 'Kottawa Interchange ➔ Colombo Fort CBD',
-      distanceKm: 19.4,
-      origin: { lat: 6.8410, lng: 79.9650, name: 'Kottawa' },
-      destination: { lat: 6.9344, lng: 79.8428, name: 'Colombo Fort' },
+      name: 'Kottawa Interchange -> Colombo Fort CBD',
+      origin: { lat: 6.841, lng: 79.965 },
+      destination: { lat: 6.9344, lng: 79.8428 },
     },
   ];
 
+  const loadRides = useCallback(async () => {
+    try {
+      setErrorMsg(null);
+      const res = await apiClient.get('/rides');
+      setActiveOffers(Array.isArray(res.data?.offers) ? res.data.offers : []);
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Unable to load active carpool offers.');
+      setActiveOffers([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadRides();
+  }, [loadRides]);
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    await loadRides();
+    setRefreshing(false);
+  };
+
   const handleOpenPlanModal = (targetMode: 'rider' | 'driver') => {
     setMode(targetMode);
+    setMatchResult(null);
+    setErrorMsg(null);
     setShowMatchModal(true);
   };
 
   const handleCalculateRouteMatch = async () => {
     setIsCalculating(true);
+    setErrorMsg(null);
     const activeCorridor = CORRIDORS.find((c) => c.id === selectedCorridor) || CORRIDORS[0];
 
     try {
-      // Call services/routing-engine (/api/route or /api/match)
-      const res = await apiClient.post('/api/route', {
+      const res = await apiClient.post('/route', {
         origin: activeCorridor.origin,
         destination: activeCorridor.destination,
         algorithm: 'astar',
       });
 
-      if (res.data?.data) {
-        setMatchResult({
-          distanceKm: res.data.data.distanceKm || activeCorridor.distanceKm,
-          etaMinutes: Math.round(res.data.data.durationMinutes || (activeCorridor.distanceKm / 45) * 60),
-          overlapPct: 94,
-          driverName: mode === 'rider' ? 'Sunil Perera (Lead Eng)' : user?.fullName || 'You (Driver)',
-          vehicle: 'Toyota Prius (Hybrid) • WP-CAR-3912',
-          co2SavedKg: Number((activeCorridor.distanceKm * 0.171 * 0.72).toFixed(2)),
-        });
-      }
-    } catch {
-      // Offline fallback calculation matching Module 1 engine
+      const distanceKm = Number(((res.data?.distanceM ?? 0) / 1000).toFixed(2));
+      const etaMinutes = Math.max(1, Math.round((res.data?.etaSeconds ?? 0) / 60));
+      // DEFRA 0.171 kg CO2/km carpool saving vs solo driving
+      const co2SavedKg = Number((distanceKm * 0.171 * 0.5).toFixed(2));
+
       setMatchResult({
-        distanceKm: activeCorridor.distanceKm,
-        etaMinutes: Math.round((activeCorridor.distanceKm / 42) * 60),
-        overlapPct: 92,
-        driverName: mode === 'rider' ? 'Sunil Perera (Lead Eng)' : user?.fullName || 'You (Driver)',
-        vehicle: 'Toyota Prius (Hybrid) • WP-CAR-3912',
-        co2SavedKg: Number((activeCorridor.distanceKm * 0.171 * 0.72).toFixed(2)),
+        distanceKm,
+        etaMinutes,
+        co2SavedKg,
+        corridorName: activeCorridor.name,
       });
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Failed to compute route via routing engine.');
     } finally {
       setIsCalculating(false);
     }
   };
 
-  const handleConfirmRide = () => {
-    Alert.alert(
-      mode === 'rider' ? 'Carpool Match Requested' : 'Carpool Offer Published',
-      mode === 'rider'
-        ? `Request sent to driver Sunil Perera along ${selectedCorridor.replace('_', ' ➔ ')}.`
-        : `Your vehicle is listed for colleagues along the corridor. Detour radius: 1,500m.`
-    );
-    setShowMatchModal(false);
+  const handleConfirmRide = async () => {
+    const activeCorridor = CORRIDORS.find((c) => c.id === selectedCorridor) || CORRIDORS[0];
+    try {
+      setIsPublishing(true);
+      setErrorMsg(null);
+      const res = await apiClient.post('/rides', {
+        type: mode === 'driver' ? 'offer' : 'request',
+        userId: String(user?.id || ''),
+        userName: user?.fullName || undefined,
+        origin: activeCorridor.origin,
+        destination: activeCorridor.destination,
+        seats: mode === 'driver' ? 3 : 1,
+      });
+
+      const rideId = res.data?.data?.id;
+      let matchCountMsg = '';
+      if (mode === 'rider' && rideId) {
+        try {
+          const matchRes = await apiClient.get(`/matches?rideId=${encodeURIComponent(rideId)}`);
+          const matches = matchRes.data?.matches || [];
+          matchCountMsg =
+            matches.length > 0
+              ? ` Found ${matches.length} compatible driver offer(s).`
+              : ' Waiting for compatible drivers along this corridor.';
+        } catch {
+          // Ride request already persisted
+        }
+      }
+
+      await loadRides();
+      setShowMatchModal(false);
+      Alert.alert(
+        mode === 'rider' ? 'Carpool Request Published' : 'Carpool Offer Published',
+        `${activeCorridor.name}${matchCountMsg}`
+      );
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Could not publish carpool entry.');
+    } finally {
+      setIsPublishing(false);
+    }
   };
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <ScrollView contentContainerStyle={styles.container}>
+      <ScrollView
+        contentContainerStyle={styles.container}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+      >
         <View style={styles.header}>
           <Text style={Typography.titleLarge}>Ride Matching</Text>
           <Text style={Typography.subtitle}>Module 1 — Dijkstra & A* Navigation Engine</Text>
         </View>
+
+        {errorMsg ? <ErrorBanner message={errorMsg} /> : null}
 
         <Card style={styles.planCard}>
           <Text style={styles.cardHeader}>Plan a Carpool</Text>
@@ -126,33 +196,36 @@ export const RidesScreen = () => {
         </Card>
 
         <View style={styles.sectionHeader}>
-          <Text style={Typography.titleMedium}>Active Matches</Text>
-          <Text style={Typography.caption}>Colombo Metropolitan Area</Text>
+          <Text style={Typography.titleMedium}>Active Driver Offers</Text>
+          <Text style={Typography.caption}>Live from Routing Engine</Text>
         </View>
 
-        <Card>
-          <View style={styles.matchRow}>
-            <View style={styles.matchInfo}>
-              <Text style={styles.matchTitle}>Malabe ➔ Colombo Fort</Text>
-              <Text style={Typography.caption}>Driver: Sunil Perera • Departure: 07:45 AM</Text>
-            </View>
-            <View style={styles.overlapBadge}>
-              <Text style={styles.overlapText}>92% Route Match</Text>
-            </View>
-          </View>
-        </Card>
-
-        <Card>
-          <View style={styles.matchRow}>
-            <View style={styles.matchInfo}>
-              <Text style={styles.matchTitle}>Moratuwa UoM ➔ Kollupitiya</Text>
-              <Text style={Typography.caption}>Driver: Ruwan Jayawardena • Departure: 08:00 AM</Text>
-            </View>
-            <View style={styles.overlapBadge}>
-              <Text style={styles.overlapText}>88% Route Match</Text>
-            </View>
-          </View>
-        </Card>
+        {activeOffers.length === 0 ? (
+          <Card>
+            <Text style={styles.matchTitle}>No active carpool offers right now</Text>
+            <Text style={Typography.caption}>
+              Tap Offer a Ride above or pull to refresh as colleagues publish routes.
+            </Text>
+          </Card>
+        ) : (
+          activeOffers.map((offer) => (
+            <Card key={offer.id}>
+              <View style={styles.matchRow}>
+                <View style={styles.matchInfo}>
+                  <Text style={styles.matchTitle}>{offer.userName || 'Corporate Driver'}</Text>
+                  <Text style={Typography.caption}>
+                    {offer.vehicle || 'Corporate Carpool'} • {offer.timeWindowStart || 'Scheduled'}
+                  </Text>
+                </View>
+                <View style={styles.overlapBadge}>
+                  <Text style={styles.overlapText}>
+                    {offer.seatsAvailable ?? 1} seats
+                  </Text>
+                </View>
+              </View>
+            </Card>
+          ))
+        )}
       </ScrollView>
 
       {/* Plan & Route Match Modal */}
@@ -167,9 +240,7 @@ export const RidesScreen = () => {
             <Text style={styles.modalTitle}>
               {mode === 'rider' ? 'Request Carpool Match' : 'Offer Driver Route'}
             </Text>
-            <Text style={styles.modalSub}>
-              Select your commute arterial corridor in Colombo:
-            </Text>
+            <Text style={styles.modalSub}>Select your commute corridor in Colombo:</Text>
 
             <View style={styles.corridorList}>
               {CORRIDORS.map((c) => {
@@ -184,9 +255,8 @@ export const RidesScreen = () => {
                     }}
                   >
                     <Text style={[styles.corridorName, isSelected && styles.corridorNameSelected]}>
-                      📍 {c.name}
+                      {c.name}
                     </Text>
-                    <Text style={Typography.caption}>{c.distanceKm} km arterial corridor</Text>
                   </TouchableOpacity>
                 );
               })}
@@ -196,30 +266,25 @@ export const RidesScreen = () => {
               <View style={styles.resultBox}>
                 <View style={styles.resultRow}>
                   <Text style={styles.resultLabel}>Distance / ETA:</Text>
-                  <Text style={styles.resultVal}>{matchResult.distanceKm} km (~{matchResult.etaMinutes} min)</Text>
+                  <Text style={styles.resultVal}>
+                    {matchResult.distanceKm} km (~{matchResult.etaMinutes} min)
+                  </Text>
                 </View>
                 <View style={styles.resultRow}>
-                  <Text style={styles.resultLabel}>Overlap Score:</Text>
-                  <Text style={styles.resultHighlight}>{matchResult.overlapPct}% Match</Text>
-                </View>
-                <View style={styles.resultRow}>
-                  <Text style={styles.resultLabel}>CO₂ Avoided:</Text>
-                  <Text style={styles.resultVal}>🌱 {matchResult.co2SavedKg} kg CO₂e</Text>
-                </View>
-                <View style={styles.resultRow}>
-                  <Text style={styles.resultLabel}>Peer Commuter:</Text>
-                  <Text style={styles.resultVal}>{matchResult.driverName}</Text>
+                  <Text style={styles.resultLabel}>CO2 Avoided (est.):</Text>
+                  <Text style={styles.resultHighlight}>{matchResult.co2SavedKg} kg CO2e</Text>
                 </View>
 
                 <Button
-                  title={mode === 'rider' ? 'Confirm & Join Carpool' : 'Publish Driver Schedule'}
+                  title={mode === 'rider' ? 'Publish Ride Request' : 'Publish Driver Offer'}
                   onPress={handleConfirmRide}
+                  isLoading={isPublishing}
                   style={styles.confirmBtn}
                 />
               </View>
             ) : (
               <Button
-                title="Calculate Match (A* Engine)"
+                title="Calculate Route (A* Engine)"
                 onPress={handleCalculateRouteMatch}
                 isLoading={isCalculating}
                 style={styles.calcBtn}
