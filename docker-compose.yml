@@ -171,6 +171,12 @@ services:
       JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-change-me}
       OTP_SECRET: ${OTP_SECRET:-dev-only-otp-secret-change-me}
       NODE_ENV: ${NODE_ENV:-production}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      MAIL_FROM: ${MAIL_FROM:-EcoCommute <no-reply@example.com>}
     ports:
       - "127.0.0.1:14400:4400"
     healthcheck:
