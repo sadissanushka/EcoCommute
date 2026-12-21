@@ -59,6 +59,22 @@ export class TripDetectorStateMachine {
   ): DetectorTransition {
     const prevState = this.currentState;
 
+    // Filter out invalid / non-finite telemetry inputs
+    if (!Number.isFinite(distanceMeters) || distanceMeters < 0 || !Number.isFinite(accuracyMeters) || accuracyMeters < 0) {
+      return {
+        previousState: prevState,
+        currentState: prevState,
+        distanceMeters: 0,
+        consecutiveMild: this.consecutiveMildCount,
+        consecutiveSevere: this.consecutiveSevereCount,
+        consecutiveNormal: this.consecutiveNormalCount,
+        escalated: false,
+        deescalated: false,
+        actionRequired: 'NONE',
+        reason: 'Ignored invalid telemetry distance or accuracy value',
+      };
+    }
+
     // Filter out degraded GPS accuracy fixes to avoid false triggers
     if (accuracyMeters > this.config.maxAccuracyMeters) {
       return {
