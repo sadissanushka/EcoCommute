@@ -556,22 +556,19 @@ adminRouter.patch('/trips/:id/dispatch', async (req: Request, res: Response) => 
         return;
       }
 
-      // Check if new vehicle capacity is sufficient for currently booked seats
+      // Prevent vehicle swap when active seat assignments already reference seats on the previous vehicle
       const bookedCountRes = await client.query(
         `SELECT COUNT(*) AS count FROM booking.seat_assignments WHERE trip_id = $1 AND status = 'active'`,
         [tripId]
       );
       const bookedSeatsCount = parseInt(bookedCountRes.rows[0].count, 10);
-      if (bookedSeatsCount > newVehicle.capacity) {
+      if (bookedSeatsCount > 0) {
         await client.query('ROLLBACK');
         res.status(409).json({
           error: {
-            code: 'INSUFFICIENT_VEHICLE_CAPACITY',
-            message: `Cannot assign vehicle with capacity ${newVehicle.capacity}. Trip currently has ${bookedSeatsCount} confirmed seat bookings.`,
-            details: {
-              requiredCapacity: bookedSeatsCount,
-              newVehicleCapacity: newVehicle.capacity,
-            },
+            code: 'VEHICLE_SWAP_BLOCKED',
+            message: `Cannot swap vehicle while ${bookedSeatsCount} active seat assignments exist on this trip.`,
+            details: { activeSeatAssignments: bookedSeatsCount, newVehicleCapacity: newVehicle.capacity },
           },
         });
         return;
@@ -641,8 +638,38 @@ adminRouter.patch('/trips/:id/dispatch', async (req: Request, res: Response) => 
     const updateRes = await client.query(updateQuery, values);
     const updatedTrip = updateRes.rows[0];
 
-    // If cancelled, record domain event and update bookings status if active
+    // If cancelled, release seats/holds, cancel active bookings/waitlist entries, and record domain event
     if (targetStatus === 'cancelled') {
+      await client.query(
+        `UPDATE booking.seat_assignments
+         SET status = 'released'
+         WHERE trip_id = $1 AND status = 'active'`,
+        [tripId]
+      );
+      await client.query(
+        `UPDATE booking.seat_holds
+         SET status = 'released', updated_at = NOW()
+         WHERE trip_id = $1 AND status = 'held'`,
+        [tripId]
+      );
+      await client.query(
+        `UPDATE booking.holds
+         SET status = 'released', updated_at = NOW()
+         WHERE trip_id = $1 AND status = 'held'`,
+        [tripId]
+      );
+      await client.query(
+        `UPDATE booking.bookings
+         SET status = 'cancelled', updated_at = NOW()
+         WHERE trip_id = $1 AND status IN ('confirmed', 'held', 'waitlisted')`,
+        [tripId]
+      );
+      await client.query(
+        `UPDATE booking.waitlist_entries
+         SET status = 'cancelled', updated_at = NOW()
+         WHERE trip_id = $1 AND status = 'waiting'`,
+        [tripId]
+      );
       await client.query(
         `INSERT INTO booking.domain_events (event_type, payload)
          VALUES ('trip.cancelled', $1::jsonb)`,
@@ -782,16 +809,34 @@ adminRouter.post('/trips', async (req: Request, res: Response) => {
   }
 
   try {
-    // Validate route and vehicle
-    const routeCheck = await pool.query('SELECT id FROM booking.shuttle_routes WHERE id = $1', [routeId]);
+    const companyId = req.user?.companyId;
+
+    // Validate route, vehicle, and driver including corporate tenant scoping
+    const routeCheck = await pool.query(
+      'SELECT id, company_id FROM booking.shuttle_routes WHERE id = $1',
+      [routeId]
+    );
     if (routeCheck.rows.length === 0) {
       res.status(404).json({ error: { code: 'ROUTE_NOT_FOUND', message: 'Shuttle route not found', details: {} } });
       return;
     }
+    const routeCompanyId = routeCheck.rows[0].company_id;
+    if (companyId && routeCompanyId && Number(routeCompanyId) !== Number(companyId)) {
+      res.status(403).json({ error: { code: 'FORBIDDEN', message: 'Route belongs to another corporate tenant', details: {} } });
+      return;
+    }
 
-    const vehicleCheck = await pool.query('SELECT id, active FROM booking.vehicles WHERE id = $1', [vehicleId]);
+    const vehicleCheck = await pool.query(
+      'SELECT id, active, company_id FROM booking.vehicles WHERE id = $1',
+      [vehicleId]
+    );
     if (vehicleCheck.rows.length === 0) {
       res.status(404).json({ error: { code: 'VEHICLE_NOT_FOUND', message: 'Vehicle not found', details: {} } });
+      return;
+    }
+    const vehicleCompanyId = vehicleCheck.rows[0].company_id;
+    if (companyId && vehicleCompanyId && Number(vehicleCompanyId) !== Number(companyId)) {
+      res.status(403).json({ error: { code: 'FORBIDDEN', message: 'Vehicle belongs to another corporate tenant', details: {} } });
       return;
     }
     if (!vehicleCheck.rows[0].active) {
@@ -800,9 +845,17 @@ adminRouter.post('/trips', async (req: Request, res: Response) => {
     }
 
     if (driverId) {
-      const driverCheck = await pool.query('SELECT id, active FROM booking.drivers WHERE id = $1', [driverId]);
+      const driverCheck = await pool.query(
+        'SELECT id, active, company_id FROM booking.drivers WHERE id = $1',
+        [driverId]
+      );
       if (driverCheck.rows.length === 0 || !driverCheck.rows[0].active) {
         res.status(400).json({ error: { code: 'INVALID_DRIVER', message: 'Driver not found or inactive', details: {} } });
+        return;
+      }
+      const driverCompanyId = driverCheck.rows[0].company_id;
+      if (companyId && driverCompanyId && Number(driverCompanyId) !== Number(companyId)) {
+        res.status(403).json({ error: { code: 'FORBIDDEN', message: 'Driver belongs to another corporate tenant', details: {} } });
         return;
       }
     }
@@ -854,25 +907,29 @@ adminRouter.get('/stats', async (req: Request, res: Response) => {
       companyId ? [companyId] : []
     );
 
-    // Average occupancy rate across active trips
+    // Average occupancy rate across active trips (aggregate booked seats per trip before joining capacity to avoid SQL fan-out)
     const occupancyRes = await pool.query(
       `SELECT
-         COALESCE(SUM(v.capacity), 0) AS total_available_seats,
-         COALESCE(COUNT(sa.id), 0) AS total_booked_seats
+         v.capacity AS trip_capacity,
+         COALESCE(booked.count, 0) AS booked_seats
        FROM booking.shuttle_trips st
        JOIN booking.vehicles v ON v.id = st.vehicle_id
        JOIN booking.shuttle_routes sr ON sr.id = st.route_id
-       LEFT JOIN booking.seat_assignments sa ON sa.trip_id = st.id AND sa.status = 'active'
+       LEFT JOIN (
+         SELECT trip_id, COUNT(*) AS count
+         FROM booking.seat_assignments
+         WHERE status = 'active'
+         GROUP BY trip_id
+       ) booked ON booked.trip_id = st.id
        WHERE st.status IN ('scheduled', 'boarding', 'in_progress')
-         ${companyId ? 'AND (sr.company_id = $1 OR sr.company_id IS NULL)' : ''}
-       GROUP BY st.id`,
+         ${companyId ? 'AND (sr.company_id = $1 OR sr.company_id IS NULL)' : ''}`,
       companyId ? [companyId] : []
     );
 
     let avgOccupancy = 0;
     if (occupancyRes.rows.length > 0) {
-      const sumBooked = occupancyRes.rows.reduce((acc, r) => acc + parseInt(r.total_booked_seats, 10), 0);
-      const sumCap = occupancyRes.rows.reduce((acc, r) => acc + parseInt(r.total_available_seats, 10), 0);
+      const sumBooked = occupancyRes.rows.reduce((acc, r) => acc + parseInt(r.booked_seats, 10), 0);
+      const sumCap = occupancyRes.rows.reduce((acc, r) => acc + parseInt(r.trip_capacity, 10), 0);
       if (sumCap > 0) {
         avgOccupancy = Math.round((sumBooked / sumCap) * 100);
       }

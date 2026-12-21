@@ -11,7 +11,12 @@ const app = express();
 const PORT = process.env.PORT || 3001;
 
 app.use(helmet());
-app.use(cors({ origin: process.env.CORS_ORIGIN || '*' }));
+const rawCorsOrigin = process.env.CORS_ORIGIN;
+const corsOrigin =
+  !rawCorsOrigin || rawCorsOrigin === '*'
+    ? '*'
+    : rawCorsOrigin.split(',').map((o) => o.trim()).filter(Boolean);
+app.use(cors({ origin: corsOrigin }));
 app.use(express.json());
 
 // Health check endpoint
@@ -30,7 +35,7 @@ app.get(['/health', '/auth/health'], async (_req: Request, res: Response) => {
       service: 'auth-service',
       timestamp: new Date().toISOString(),
       database: 'unreachable',
-      error: err.message,
+      error: process.env.NODE_ENV === 'production' ? 'Database health check failed' : err.message,
     });
   }
 });
@@ -55,7 +60,10 @@ app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
   res.status(err.status || 500).json({
     error: {
       code: err.code || 'INTERNAL_SERVER_ERROR',
-      message: err.message || 'An unexpected internal error occurred',
+      message:
+        process.env.NODE_ENV === 'production'
+          ? 'An unexpected internal error occurred'
+          : err.message || 'An unexpected internal error occurred',
       details: process.env.NODE_ENV === 'development' ? err.stack : {},
     },
   });

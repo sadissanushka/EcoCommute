@@ -52,6 +52,8 @@ export const Settings: React.FC<SettingsProps> = ({
   const [passAlerts, setPassAlerts] = useState<boolean>(user?.preferences?.notifications?.passAlerts ?? true);
   const [ecoSummaries, setEcoSummaries] = useState<boolean>(user?.preferences?.notifications?.ecoSummaries ?? false);
   const [savingNotifications, setSavingNotifications] = useState<boolean>(false);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [showLogoutConfirm, setShowLogoutConfirm] = useState<boolean>(false);
 
   // Language Modal state
   const [showLanguageModal, setShowLanguageModal] = useState<boolean>(false);
@@ -131,6 +133,7 @@ export const Settings: React.FC<SettingsProps> = ({
 
   const handleSaveNotifications = async () => {
     try {
+      setModalError(null);
       setSavingNotifications(true);
       const updatedUser = await authApi.updateMe({
         preferences: {
@@ -144,7 +147,7 @@ export const Settings: React.FC<SettingsProps> = ({
       onUserUpdated(updatedUser);
       setShowNotificationsModal(false);
     } catch (err: any) {
-      alert(err.message || 'Failed to update notification preferences.');
+      setModalError(err.message || 'Failed to update notification preferences.');
     } finally {
       setSavingNotifications(false);
     }
@@ -152,6 +155,7 @@ export const Settings: React.FC<SettingsProps> = ({
 
   const handleSaveLanguage = async () => {
     try {
+      setModalError(null);
       setSavingLanguage(true);
       const updatedUser = await authApi.updateMe({
         preferences: {
@@ -161,7 +165,7 @@ export const Settings: React.FC<SettingsProps> = ({
       onUserUpdated(updatedUser);
       setShowLanguageModal(false);
     } catch (err: any) {
-      alert(err.message || 'Failed to update language preference.');
+      setModalError(err.message || 'Failed to update language preference.');
     } finally {
       setSavingLanguage(false);
     }
@@ -545,13 +549,55 @@ export const Settings: React.FC<SettingsProps> = ({
         <button
           type="button"
           disabled={loggingOut}
-          onClick={handleSignOut}
+          onClick={() => setShowLogoutConfirm(true)}
           className="w-full py-3.5 rounded-xl bg-surface-container-low hover:bg-error-container/40 text-error font-semibold text-sm flex items-center justify-center gap-2 transition-colors border border-error/20 cursor-pointer disabled:opacity-60"
         >
           <span className="material-symbols-outlined text-[18px]">logout</span>
           <span>{loggingOut ? 'Signing Out...' : 'Log Out'}</span>
         </button>
       </div>
+
+      {modalError && (
+        <div className="mt-3 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center justify-between">
+          <span>{modalError}</span>
+          <button
+            type="button"
+            onClick={() => setModalError(null)}
+            className="font-bold underline cursor-pointer ml-2"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Confirm Sign Out Modal */}
+      {showLogoutConfirm && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl p-5 max-w-sm w-full border border-slate-200 flex flex-col gap-3">
+            <h3 className="text-base font-bold text-slate-900">Sign Out</h3>
+            <p className="text-xs text-slate-600">
+              Sign out of your EcoCommute corporate session on this device?
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowLogoutConfirm(false)}
+                className="px-3 py-1.5 rounded-xl bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={loggingOut}
+                onClick={handleSignOut}
+                className="px-3 py-1.5 rounded-xl bg-red-600 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {loggingOut ? 'Signing Out...' : 'Confirm Log Out'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Notification Preferences Popup Modal */}
       {showNotificationsModal && (
