@@ -34,3 +34,26 @@ Module*_Dev_Plan_*.md
 Team_Integration_Guide_*.md
 ui-ux/
 Plan/
+
+# Android / Gradle / React Native
+.gradle/
+local.properties
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.hprof
+android/app/src/main/assets/index.android.bundle*
+
+# Next.js & Python
+.next/
+__pycache__/
+*.py[cod]
+
+# AI / LLM agent instructions
+AGENTS.md
+GEMINI.md
+CLAUDE.md
+COPILOT.md
