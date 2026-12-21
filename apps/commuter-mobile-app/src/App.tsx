@@ -8,6 +8,7 @@ import { EmergencySos } from './pages/EmergencySos';
 import { Wallet } from './pages/Wallet';
 import { Login } from './pages/Login';
 import { Register } from './pages/Register';
+import { VerifyEmail } from './pages/VerifyEmail';
 import { RideMatching } from './pages/RideMatching';
 import { BookRide } from './pages/BookRide';
 import { MyBookings } from './pages/MyBookings';
@@ -45,7 +46,8 @@ type ViewMode =
   | 'preferences'
   | 'settings'
   | 'login'
-  | 'register';
+  | 'register'
+  | 'verify-email';
 
 const VALID_VIEWS = new Set<ViewMode>([
   'home',
@@ -65,6 +67,7 @@ const VALID_VIEWS = new Set<ViewMode>([
   'settings',
   'login',
   'register',
+  'verify-email',
 ]);
 
 function parseHashRoute(hasUser: boolean): { view: ViewMode; tripId: number | null } {
@@ -184,7 +187,8 @@ export const App: React.FC = () => {
 
   const handleLoginSuccess = (user: User) => {
     setCurrentUser(user);
-    setViewMode('home');
+    // Unverified employees must finish corporate email OTP before using the app.
+    setViewMode(user.verified ? 'home' : 'verify-email');
   };
 
   // If on Login view or unauthenticated
@@ -212,14 +216,32 @@ export const App: React.FC = () => {
     return (
       <div className="relative w-full min-h-screen bg-surface">
         <Register
-          onSuccess={(_user, registeredEmail) => {
-            setRegistrationNotice({
-              email: registeredEmail,
-              message: `Registration successful for ${registeredEmail}! Please sign in.`,
-            });
-            setViewMode('login');
+          onSuccess={(user) => {
+            // Registration keeps the new session; continue straight to email verification.
+            setRegistrationNotice(null);
+            setCurrentUser(user);
+            setViewMode(user.verified ? 'home' : 'verify-email');
           }}
           onGoToLogin={() => setViewMode('login')}
+        />
+      </div>
+    );
+  }
+
+  // Signed in but corporate email not yet verified: this is the only screen available.
+  if (currentUser && !currentUser.verified) {
+    return (
+      <div className="relative w-full min-h-screen bg-surface">
+        <VerifyEmail
+          email={currentUser.email}
+          onVerified={(verifiedUser) => {
+            setCurrentUser(verifiedUser);
+            setViewMode('home');
+          }}
+          onLogout={() => {
+            void authApi.logout();
+            handleLogout();
+          }}
         />
       </div>
     );

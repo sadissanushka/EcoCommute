@@ -35,9 +35,73 @@ interface InMemoryOtpRecord {
 export const inMemoryOtpStore = new Map<string, InMemoryOtpRecord[]>();
 export const inMemoryVerifiedUsers = new Set<string>();
 
+const OTP_GENERIC_MESSAGE = 'If an account exists for this email, a 6-digit verification code has been sent.';
+const OTP_RESEND_WINDOW_MS = 60_000;
+
+// Requests for emails with no account are answered exactly like real ones; this map applies
+// the same 60-second limit to them so the 429 response cannot reveal which emails are registered.
+const unregisteredRequestTimes = new Map<string, number>();
+
+function hitUnregisteredRateLimit(email: string, nowMs: number): boolean {
+  if (unregisteredRequestTimes.size > 5000) {
+    for (const [key, at] of unregisteredRequestTimes) {
+      if (nowMs - at >= OTP_RESEND_WINDOW_MS) unregisteredRequestTimes.delete(key);
+    }
+  }
+  const last = unregisteredRequestTimes.get(email);
+  if (last !== undefined && nowMs - last < OTP_RESEND_WINDOW_MS) {
+    return true;
+  }
+  unregisteredRequestTimes.set(email, nowMs);
+  return false;
+}
+
+function sendRateLimited(res: Response) {
+  return res.status(429).json({
+    error: 'RATE_LIMIT_EXCEEDED',
+    message: 'Please wait at least 60 seconds before requesting another code',
+  });
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+}
+
+export function buildOtpEmail(code: string): { subject: string; text: string; html: string } {
+  const minutes = config.otpTtlMinutes;
+  const subject = 'EcoCommute — your verification code';
+  const text = [
+    'EcoCommute',
+    '',
+    `Your verification code is: ${code}`,
+    '',
+    `This code expires in ${minutes} minutes.`,
+    "If you didn't request this, ignore this email.",
+  ].join('\n');
+  const safeCode = escapeHtml(code);
+  const html = `<!DOCTYPE html>
+<html>
+  <body style="margin:0;padding:24px;background:#f4f6f5;font-family:Arial,Helvetica,sans-serif;color:#1f2a24;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+      <tr><td align="center">
+        <table role="presentation" width="420" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:12px;padding:32px;">
+          <tr><td style="font-size:20px;font-weight:bold;color:#2d6a3e;">EcoCommute</td></tr>
+          <tr><td style="padding-top:16px;font-size:15px;">Your verification code is:</td></tr>
+          <tr><td style="padding:16px 0;font-size:36px;font-weight:bold;letter-spacing:8px;">${safeCode}</td></tr>
+          <tr><td style="font-size:14px;color:#4b5a52;">This code expires in ${minutes} minutes.</td></tr>
+          <tr><td style="padding-top:24px;font-size:12px;color:#7a877f;">If you didn't request this, ignore this email.</td></tr>
+        </table>
+      </td></tr>
+    </table>
+  </body>
+</html>`;
+  return { subject, text, html };
+}
+
 /**
  * POST /otp/request
- * Generates an HMAC-hashed 6-digit OTP for corporate email verification.
+ * Sends a 6-digit OTP to a registered, not-yet-verified account. The response does not reveal
+ * whether an account exists for the email.
  */
 otpRouter.post('/request', async (req: Request, res: Response) => {
   const parseResult = OtpRequestSchema.safeParse(req.body);
@@ -46,111 +110,86 @@ otpRouter.post('/request', async (req: Request, res: Response) => {
   }
 
   const { email } = parseResult.data;
-  const domain = email.split('@')[1]?.toLowerCase() || '';
-
-  // 1. Verify corporate domain membership from database (only allow offline test domain allowlist in NODE_ENV=test)
-  let domainAllowed = false;
-  try {
-    const domainCheck = await pool.query(
-      `SELECT id, name FROM core.companies
-       WHERE EXISTS (SELECT 1 FROM UNNEST(email_domains) AS d WHERE LOWER(d) = $1)`,
-      [domain]
-    );
-    domainAllowed = domainCheck.rows.length > 0;
-  } catch {
-    if (config.nodeEnv === 'test') {
-      domainAllowed = domain === 'syscolabs.com' || domain === 'virtusa.com';
-    }
-  }
-
-  if (!domainAllowed) {
-    return res.status(400).json({
-      error: 'INVALID_DOMAIN',
-      message: 'The email domain is not authorized for corporate commuter programs',
-    });
-  }
-
-  // 2. Enforce rate limiting: 1 request per 60 seconds
   const now = new Date();
-  let rateLimited = false;
 
   try {
+    // 1. Only registered accounts get a code (registration accepts any valid email domain).
+    const userRes = await pool.query(`SELECT id, corporate_verified FROM core.users WHERE email = $1`, [email]);
+    if (userRes.rows.length === 0) {
+      if (hitUnregisteredRateLimit(email, now.getTime())) {
+        return sendRateLimited(res);
+      }
+      return res.status(200).json({
+        status: 'success',
+        message: OTP_GENERIC_MESSAGE,
+        expiresInMinutes: config.otpTtlMinutes,
+      });
+    }
+
+    const user = userRes.rows[0];
+    if (user.corporate_verified) {
+      return res.status(200).json({
+        status: 'success',
+        alreadyVerified: true,
+        message: 'This email address is already verified.',
+      });
+    }
+
+    // 2. Rate limit: 1 active code per email per 60 seconds
     const rateCheck = await pool.query(
-      `SELECT created_at FROM safety.otp_requests 
+      `SELECT 1 FROM safety.otp_requests
        WHERE email = $1 AND consumed = false AND created_at > now() - interval '60 seconds'
-       ORDER BY created_at DESC LIMIT 1`,
+       LIMIT 1`,
       [email]
     );
     if (rateCheck.rows.length > 0) {
-      rateLimited = true;
+      return sendRateLimited(res);
     }
-  } catch {
-    const records = inMemoryOtpStore.get(email) || [];
-    const recent = records.find(
-      (r) => !r.consumed && now.getTime() - r.createdAt.getTime() < 60000
-    );
-    if (recent) {
-      rateLimited = true;
-    }
-  }
 
-  if (rateLimited) {
-    return res.status(429).json({
-      error: 'RATE_LIMIT_EXCEEDED',
-      message: 'Please wait at least 60 seconds before requesting another code',
-    });
-  }
-
-  // 3. Generate secure 6-digit OTP
-  const rawOtp = crypto.randomInt(100000, 1000000).toString();
-  const otpHmac = computeOtpHmac(rawOtp);
-  const expiresAt = new Date(Date.now() + config.otpTtlMinutes * 60 * 1000);
-
-  // 4. Invalidate prior unconsumed codes and save
-  try {
-    await pool.query(
-      `UPDATE safety.otp_requests SET consumed = true WHERE email = $1 AND consumed = false`,
-      [email]
-    );
-    const userRes = await pool.query(`SELECT id FROM core.users WHERE email = $1`, [email]);
-    const userId = userRes.rows.length > 0 ? userRes.rows[0].id : null;
-
-    await pool.query(
+    // 3. Generate and store the new code (older codes stay usable until this one is delivered)
+    const rawOtp = crypto.randomInt(100000, 1000000).toString();
+    const otpHmac = computeOtpHmac(rawOtp);
+    const expiresAt = new Date(now.getTime() + config.otpTtlMinutes * 60 * 1000);
+    const insertRes = await pool.query(
       `INSERT INTO safety.otp_requests (user_id, email, otp_hash, expires_at)
-       VALUES ($1, $2, $3, $4)`,
-      [userId, email, otpHmac, expiresAt]
+       VALUES ($1, $2, $3, $4)
+       RETURNING id`,
+      [user.id, email, otpHmac, expiresAt]
     );
-  } catch {
-    // In-memory fallback
-    const list = inMemoryOtpStore.get(email) || [];
-    for (const item of list) {
-      item.consumed = true;
+    const otpId = insertRes.rows[0].id;
+
+    // 4. Deliver it; if delivery fails, the new code must not stay active
+    const message = buildOtpEmail(rawOtp);
+    try {
+      await mailerService.sendMail({ to: email, ...message });
+    } catch (mailErr: any) {
+      await pool.query(`UPDATE safety.otp_requests SET consumed = true WHERE id = $1`, [otpId]);
+      console.error(`[OTP] Failed to send verification email to ${email}: ${mailErr?.message || mailErr}`);
+      return res.status(502).json({
+        error: 'EMAIL_SEND_FAILED',
+        message: 'We could not send the verification email. Please try again shortly.',
+      });
     }
-    list.push({
-      id: Date.now(),
-      email,
-      otpHash: otpHmac,
-      expiresAt,
-      attempts: 0,
-      consumed: false,
-      createdAt: now,
+
+    // 5. Delivered: retire any older unconsumed codes
+    await pool.query(
+      `UPDATE safety.otp_requests SET consumed = true WHERE email = $1 AND consumed = false AND id <> $2`,
+      [email, otpId]
+    );
+
+    return res.status(200).json({
+      status: 'success',
+      message: OTP_GENERIC_MESSAGE,
+      expiresInMinutes: config.otpTtlMinutes,
+      debugOtp: config.nodeEnv === 'test' ? rawOtp : undefined,
     });
-    inMemoryOtpStore.set(email, list);
+  } catch (err: any) {
+    console.error('[OTP] Verification code request failed:', err?.message || err);
+    return res.status(503).json({
+      error: 'SERVICE_UNAVAILABLE',
+      message: 'Verification is temporarily unavailable. Please try again shortly.',
+    });
   }
-
-  // 5. Dispatch via Mailer
-  await mailerService.sendMail({
-    to: email,
-    subject: 'EcoCommute — Corporate Verification Code',
-    text: `Your 6-digit verification code is: ${rawOtp}. This code expires in 10 minutes.`,
-  });
-
-  return res.status(200).json({
-    status: 'success',
-    message: 'If your domain is verified, a 6-digit verification code has been dispatched.',
-    expiresInMinutes: config.otpTtlMinutes,
-    debugOtp: process.env.NODE_ENV === 'test' ? rawOtp : undefined,
-  });
 });
 
 /**

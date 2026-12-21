@@ -96,3 +96,31 @@ export function requireRole(...allowedRoles: UserRole[]) {
     next();
   };
 }
+
+// Mirrors services/auth requireVerified: blocks accounts that have not completed
+// corporate email OTP verification (POST /otp/confirm) from commuter actions.
+export function requireVerified(req: Request, res: Response, next: NextFunction): void {
+  if (!req.user) {
+    res.status(401).json({
+      error: {
+        code: 'UNAUTHORIZED',
+        message: 'Authentication required',
+        details: {},
+      },
+    });
+    return;
+  }
+
+  if (!req.user.verified && !req.user.corporateVerified) {
+    res.status(403).json({
+      error: {
+        code: 'UNVERIFIED_CORPORATE_EMAIL',
+        message: 'Account requires corporate email OTP verification',
+        details: {},
+      },
+    });
+    return;
+  }
+
+  next();
+}

@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { LedgerService, LedgerError } from '../ledger/ledgerService';
-import { requireAuth, requireRole } from '../middleware/auth';
+import { requireAuth, requireRole, requireVerified } from '../middleware/auth';
 
 export const walletRouter = Router();
 const ledgerService = new LedgerService();
@@ -10,7 +10,7 @@ const ledgerService = new LedgerService();
  * GET /wallet/balance
  * Returns the current wallet balance for the authenticated user or company.
  */
-walletRouter.get('/balance', requireAuth, async (req: Request, res: Response) => {
+walletRouter.get('/balance', requireAuth, requireVerified, async (req: Request, res: Response) => {
   try {
     const userId = req.user!.userId;
     const [balance, co2SavedKg] = await Promise.all([
@@ -39,7 +39,7 @@ walletRouter.get('/balance', requireAuth, async (req: Request, res: Response) =>
  * GET /wallet/transactions
  * Returns paginated transaction history for the authenticated user's wallet.
  */
-walletRouter.get('/transactions', requireAuth, async (req: Request, res: Response) => {
+walletRouter.get('/transactions', requireAuth, requireVerified, async (req: Request, res: Response) => {
   try {
     const userId = req.user!.userId;
     const limit = Math.min(100, Math.max(1, parseInt((req.query.limit as string) || '20', 10) || 20));
@@ -72,7 +72,7 @@ walletRouter.get('/transactions', requireAuth, async (req: Request, res: Respons
  * POST /wallet/topup
  * Top-up endpoint for employer subsidy or authenticated wallet credit.
  */
-walletRouter.post('/topup', requireAuth, async (req: Request, res: Response) => {
+walletRouter.post('/topup', requireAuth, requireVerified, async (req: Request, res: Response) => {
   try {
     const schema = z.object({
       targetUserId: z.number().int().positive().optional(),

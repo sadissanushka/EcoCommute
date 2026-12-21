@@ -47,7 +47,7 @@ export const RegisterScreen = ({ navigation }: any) => {
     }
 
     if (!EMAIL_REGEX.test(trimmedEmail)) {
-      setErrorMessage('Please enter a valid corporate email address.');
+      setErrorMessage('Please enter a valid email address.');
       return;
     }
 
@@ -139,7 +139,7 @@ export const RegisterScreen = ({ navigation }: any) => {
           />
 
           <Input
-            label="Corporate Email"
+            label="Email"
             placeholder="kasun@syscolabs.com"
             ref={emailInputRef}
             value={email}

@@ -111,6 +111,12 @@ jobs:
                   (1, 2, 'driver'),
                   (1, 5, 'rider')
                 ON CONFLICT (trip_id, user_id) DO NOTHING;
+
+                -- Fixtures use explicit ids; move the sequences past them (as docker/seed.sql does)
+                -- so rows created by tests do not collide with them.
+                SELECT setval('core.companies_id_seq', (SELECT MAX(id) FROM core.companies));
+                SELECT setval('core.users_id_seq', (SELECT MAX(id) FROM core.users));
+                SELECT setval('core.trips_id_seq', (SELECT MAX(id) FROM core.trips));
               \`);
               await client.end();
               console.log('Seeded core CI fixtures successfully.');
@@ -169,7 +175,7 @@ jobs:
 
       - name: Verify Commuter Web Build
         run: |
-          cd apps/commuter-web
+          cd apps/commuter-mobile-app
           npm ci
           npm run build
 

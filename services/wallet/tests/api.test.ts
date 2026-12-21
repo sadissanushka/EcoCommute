@@ -104,10 +104,41 @@ describe('Wallet & Carbon Service HTTP Endpoints', () => {
   });
 
   describe('Wallet Auth & RBAC Enforcement', () => {
-    const signTestJwt = (userId: number, role: 'employee' | 'driver' | 'admin' | 'policymaker' = 'employee') =>
-      jwt.sign({ sub: String(userId), userId, email: `u${userId}@syscolabs.com`, role, companyId: 1 }, JWT_SECRET, {
-        expiresIn: '1h',
-      });
+    // Fixtures are verified commuters unless a test passes corporateVerified = false.
+    const signTestJwt = (
+      userId: number,
+      role: 'employee' | 'driver' | 'admin' | 'policymaker' = 'employee',
+      corporateVerified = true
+    ) =>
+      jwt.sign(
+        { sub: String(userId), userId, email: `u${userId}@syscolabs.com`, role, companyId: 1, corporateVerified },
+        JWT_SECRET,
+        { expiresIn: '1h' }
+      );
+
+    it('rejects GET /wallet/balance for an unverified corporate account with 403', async () => {
+      const token = signTestJwt(5, 'employee', false);
+      const res = await request(app).get('/wallet/balance').set('Authorization', `Bearer ${token}`);
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('UNVERIFIED_CORPORATE_EMAIL');
+    });
+
+    it('rejects POST /wallet/topup for an unverified corporate account with 403', async () => {
+      const token = signTestJwt(5, 'employee', false);
+      const res = await request(app)
+        .post('/wallet/topup')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ amountMinor: 1000 });
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('UNVERIFIED_CORPORATE_EMAIL');
+    });
+
+    it('lets a verified corporate account past the verification gate on GET /wallet/balance', async () => {
+      const token = signTestJwt(5, 'employee', true);
+      const res = await request(app).get('/wallet/balance').set('Authorization', `Bearer ${token}`);
+      expect(res.status).not.toBe(403);
+      expect(res.body?.error?.code).not.toBe('UNVERIFIED_CORPORATE_EMAIL');
+    });
 
     it('rejects unauthenticated requests to /wallet/settle-trip with 401', async () => {
       const res = await request(app).post('/wallet/settle-trip').send({});

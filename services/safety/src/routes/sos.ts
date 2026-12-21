@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { sosService } from '../services/sosService';
-import { verifyJwtToken } from './ticket';
+import { verifyJwtToken, isCorporateVerified, sendUnverified } from './ticket';
 
 export const sosRouter = Router();
 
@@ -15,6 +15,9 @@ function authenticate(req: Request, res: Response, next: () => void) {
   const user = verifyJwtToken(token);
   if (!user) {
     return res.status(401).json({ error: 'UNAUTHORIZED', message: 'Invalid token' });
+  }
+  if (!isCorporateVerified(user)) {
+    return sendUnverified(res);
   }
   (req as any).user = user;
   next();
