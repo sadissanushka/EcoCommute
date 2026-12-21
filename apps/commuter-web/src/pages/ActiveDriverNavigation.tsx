@@ -21,6 +21,35 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
   const [geoNotice, setGeoNotice] = useState<string | null>(null);
   const [wsActive, setWsActive] = useState<boolean>(false);
   const wsRef = useRef<WebSocket | null>(null);
+  const wsJoinedRef = useRef<boolean>(false);
+  const latestGeoRef = useRef<{
+    lat: number;
+    lng: number;
+    speed: number;
+    heading: number;
+    accuracy: number;
+  } | null>(null);
+
+  const publishLatestLocation = () => {
+    const geo = latestGeoRef.current;
+    const ws = wsRef.current;
+    if (!tripId || !geo || !ws || ws.readyState !== WebSocket.OPEN || !wsJoinedRef.current) {
+      return;
+    }
+    ws.send(
+      JSON.stringify({
+        v: 1,
+        type: 'location',
+        tripId,
+        lat: geo.lat,
+        lng: geo.lng,
+        speed: geo.speed,
+        heading: geo.heading,
+        accuracy: geo.accuracy,
+        recordedAt: new Date().toISOString(),
+      })
+    );
+  };
 
   useEffect(() => {
     if (!tripId) return;
@@ -43,6 +72,7 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
     if (!tripId) return;
     let cancelled = false;
     let ws: WebSocket | null = null;
+    wsJoinedRef.current = false;
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsHost =
       window.location.port === '5173'
@@ -65,13 +95,31 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
         setWsActive(true);
         ws?.send(JSON.stringify({ v: 1, type: 'join', tripId }));
       };
-      ws.onclose = () => setWsActive(false);
-      ws.onerror = () => setWsActive(false);
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.type === 'joined') {
+            wsJoinedRef.current = true;
+            publishLatestLocation();
+          }
+        } catch {
+          // ignore malformed messages
+        }
+      };
+      ws.onclose = () => {
+        wsJoinedRef.current = false;
+        setWsActive(false);
+      };
+      ws.onerror = () => {
+        wsJoinedRef.current = false;
+        setWsActive(false);
+      };
     }
 
     connectTelemetry().catch(() => setWsActive(false));
     return () => {
       cancelled = true;
+      wsJoinedRef.current = false;
       wsRef.current?.close();
       ws?.close();
     };
@@ -90,22 +138,14 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
           setSpeed(spdKmh);
           const nextPos = { lat: pos.coords.latitude, lng: pos.coords.longitude };
           setCurrentPos(nextPos);
-
-          if (tripId && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-            wsRef.current.send(
-              JSON.stringify({
-                v: 1,
-                type: 'location',
-                tripId,
-                lat: pos.coords.latitude,
-                lng: pos.coords.longitude,
-                speed: pos.coords.speed ?? 0,
-                heading: pos.coords.heading ?? 0,
-                accuracy: pos.coords.accuracy ?? 10,
-                recordedAt: new Date().toISOString(),
-              })
-            );
-          }
+          latestGeoRef.current = {
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            speed: pos.coords.speed ?? 0,
+            heading: pos.coords.heading ?? 0,
+            accuracy: pos.coords.accuracy ?? 10,
+          };
+          publishLatestLocation();
         },
         (err) => {
           setGeoNotice(err.message || 'GPS telemetry unavailable');

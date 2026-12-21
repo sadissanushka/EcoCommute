@@ -319,11 +319,24 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
           const msg = JSON.parse(event.data);
 
           if (msg.type === 'joined') {
-            setParticipantsCount(
-              Array.isArray(msg.participants) ? msg.participants.length : 1
-            );
+            const participantList = Array.isArray(msg.participants) ? msg.participants : [];
+            setParticipantsCount(participantList.length || 1);
             if (Array.isArray(msg.corridor) && msg.corridor.length >= 2) {
               setSmoothCorridor(msg.corridor);
+            }
+            const driverWithLoc =
+              participantList.find((p: any) => p?.role === 'driver' && p?.lastLocation) ||
+              participantList.find((p: any) => p?.role === 'admin' && p?.lastLocation) ||
+              participantList.find((p: any) => p?.lastLocation);
+            if (
+              driverWithLoc?.lastLocation &&
+              Number.isFinite(Number(driverWithLoc.lastLocation.lat)) &&
+              Number.isFinite(Number(driverWithLoc.lastLocation.lng))
+            ) {
+              setVehicleLocation({
+                lat: Number(driverWithLoc.lastLocation.lat),
+                lng: Number(driverWithLoc.lastLocation.lng),
+              });
             }
           }
 
@@ -415,34 +428,44 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
   }, [smoothCorridor, tripDetails]);
 
   const mapMarkers: SharedMapMarker[] = React.useMemo(() => {
-    if (tripDetails?.stops && tripDetails.stops.length > 0) {
-      return tripDetails.stops
-        .filter((s: any) => Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lng)))
-        .map((s: any, idx: number) => ({
-          lat: Number(s.lat),
-          lng: Number(s.lng),
-          label: s.name || s.stopName || String(idx + 1),
-          color:
-            idx === 0
-              ? '#0d631b'
-              : idx === (tripDetails.stops?.length ?? 1) - 1
-                ? '#005db7'
-                : '#0284c7',
-        }));
+    const baseMarkers: SharedMapMarker[] =
+      tripDetails?.stops && tripDetails.stops.length > 0
+        ? tripDetails.stops
+            .filter((s: any) => Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lng)))
+            .map((s: any, idx: number) => ({
+              lat: Number(s.lat),
+              lng: Number(s.lng),
+              label: s.name || s.stopName || String(idx + 1),
+              color:
+                idx === 0
+                  ? '#0d631b'
+                  : idx === (tripDetails.stops?.length ?? 1) - 1
+                    ? '#005db7'
+                    : '#0284c7',
+            }))
+        : smoothCorridor.length >= 2
+          ? [
+              { lat: smoothCorridor[0].lat, lng: smoothCorridor[0].lng, label: 'Origin', color: '#0d631b' },
+              {
+                lat: smoothCorridor[smoothCorridor.length - 1].lat,
+                lng: smoothCorridor[smoothCorridor.length - 1].lng,
+                label: 'Destination',
+                color: '#005db7',
+              },
+            ]
+          : [];
+
+    if (vehicleLocation && userLocation) {
+      baseMarkers.push({
+        lat: userLocation.lat,
+        lng: userLocation.lng,
+        label: 'You',
+        color: '#0284c7',
+      });
     }
-    if (smoothCorridor.length >= 2) {
-      return [
-        { lat: smoothCorridor[0].lat, lng: smoothCorridor[0].lng, label: 'Origin', color: '#0d631b' },
-        {
-          lat: smoothCorridor[smoothCorridor.length - 1].lat,
-          lng: smoothCorridor[smoothCorridor.length - 1].lng,
-          label: 'Destination',
-          color: '#005db7',
-        },
-      ];
-    }
-    return [];
-  }, [tripDetails, smoothCorridor]);
+
+    return baseMarkers;
+  }, [tripDetails, smoothCorridor, vehicleLocation, userLocation]);
 
   const activeBooking = activeTripId ? myBookings.find((b) => b.tripId === activeTripId) : undefined;
 
@@ -576,20 +599,28 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
         <SharedRouteMap
           routePolyline={routePolyline}
           markers={mapMarkers}
-          liveLocation={userLocation || vehicleLocation}
+          liveLocation={vehicleLocation || userLocation}
           heightClass="h-full"
         />
 
         {/* Live GPS Coordinates Pill (Bottom Left of Map) */}
-        {userLocation && (
+        {(vehicleLocation || userLocation) && (
           <div className="absolute bottom-24 left-4 z-20 bg-surface/90 backdrop-blur-md px-3 py-1.5 rounded-xl shadow-md border border-outline-variant/30 flex items-center gap-2 text-[11px] text-on-surface">
             <span className="material-symbols-outlined text-[15px] text-primary">near_me</span>
-            <span>
-              {userLocation.lat.toFixed(4)}, {userLocation.lng.toFixed(4)}
-            </span>
-            <span className="text-on-surface-variant font-medium">
-              (±{userLocation.accuracy || 10}m)
-            </span>
+            {vehicleLocation ? (
+              <span>
+                Driver Live: {vehicleLocation.lat.toFixed(4)}, {vehicleLocation.lng.toFixed(4)}
+              </span>
+            ) : (
+              <>
+                <span>
+                  {userLocation!.lat.toFixed(4)}, {userLocation!.lng.toFixed(4)}
+                </span>
+                <span className="text-on-surface-variant font-medium">
+                  (±{userLocation!.accuracy || 10}m)
+                </span>
+              </>
+            )}
           </div>
         )}
       </div>
