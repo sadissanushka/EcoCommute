@@ -8,7 +8,8 @@
     "migrate:down": "tsx src/runner.ts down",
     "migrate:status": "tsx src/runner.ts status",
     "migrate:create": "tsx src/runner.ts create",
-    "build": "tsc"
+    "build": "tsc",
+    "seed:demo-domains": "tsx src/seedDemoDomains.ts"
   },
   "dependencies": {
     "dotenv": "^16.4.7",
