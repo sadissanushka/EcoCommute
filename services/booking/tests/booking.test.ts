@@ -91,7 +91,7 @@ describe('Module 2 - Booking Service Tests (Interim Step 1.5)', () => {
         release: jest.fn(),
       };
 
-      (jest.spyOn(pool, 'connect') as any).mockImplementationOnce(async () => mockClient);
+      ((jest.spyOn(pool, 'connect') as jest.SpyInstance) as any).mockImplementationOnce(async () => mockClient);
 
       const res = await request(app)
         .post('/trips/1/bookings')
@@ -139,7 +139,7 @@ describe('Module 2 - Booking Service Tests (Interim Step 1.5)', () => {
         release: jest.fn(),
       };
 
-      (jest.spyOn(pool, 'connect') as any).mockImplementationOnce(async () => mockClient);
+      ((jest.spyOn(pool, 'connect') as jest.SpyInstance) as any).mockImplementationOnce(async () => mockClient);
 
       const res = await request(app)
         .post('/trips/1/bookings')
@@ -181,7 +181,7 @@ describe('Module 2 - Booking Service Tests (Interim Step 1.5)', () => {
         release: jest.fn(),
       };
 
-      (jest.spyOn(pool, 'connect') as any).mockImplementationOnce(async () => mockClient);
+      ((jest.spyOn(pool, 'connect') as jest.SpyInstance) as any).mockImplementationOnce(async () => mockClient);
 
       const res = await request(app)
         .post('/trips/1/bookings')
@@ -226,7 +226,7 @@ describe('Module 2 - Booking Service Tests (Interim Step 1.5)', () => {
         release: jest.fn(),
       };
 
-      (jest.spyOn(pool, 'connect') as any).mockImplementationOnce(async () => mockClient);
+      ((jest.spyOn(pool, 'connect') as jest.SpyInstance) as any).mockImplementationOnce(async () => mockClient);
 
       const res = await request(app)
         .post('/trips/1/bookings')
@@ -257,7 +257,7 @@ describe('Module 2 - Booking Service Tests (Interim Step 1.5)', () => {
         release: jest.fn(),
       };
 
-      (jest.spyOn(pool, 'connect') as any).mockImplementationOnce(async () => mockClient);
+      ((jest.spyOn(pool, 'connect') as jest.SpyInstance) as any).mockImplementationOnce(async () => mockClient);
 
       const res = await request(app)
         .post('/trips/1/bookings')
@@ -298,7 +298,7 @@ describe('Module 2 - Booking Service Tests (Interim Step 1.5)', () => {
         release: jest.fn(),
       };
 
-      (jest.spyOn(pool, 'connect') as any).mockImplementationOnce(async () => mockClient);
+      ((jest.spyOn(pool, 'connect') as jest.SpyInstance) as any).mockImplementationOnce(async () => mockClient);
 
       const res = await request(app)
         .post('/trips/1/bookings')
@@ -324,7 +324,7 @@ describe('Module 2 - Booking Service Tests (Interim Step 1.5)', () => {
         release: jest.fn(),
       };
 
-      (jest.spyOn(pool, 'connect') as any).mockImplementationOnce(async () => mockClient);
+      ((jest.spyOn(pool, 'connect') as jest.SpyInstance) as any).mockImplementationOnce(async () => mockClient);
 
       const res = await request(app)
         .delete('/bookings/100')
@@ -352,7 +352,7 @@ describe('Module 2 - Booking Service Tests (Interim Step 1.5)', () => {
         release: jest.fn(),
       };
 
-      (jest.spyOn(pool, 'connect') as any).mockImplementationOnce(async () => mockClient);
+      ((jest.spyOn(pool, 'connect') as jest.SpyInstance) as any).mockImplementationOnce(async () => mockClient);
 
       const res = await request(app)
         .delete('/bookings/105')
@@ -381,7 +381,7 @@ describe('Module 2 - Booking Service Tests (Interim Step 1.5)', () => {
           .mockResolvedValueOnce({ rows: [] }), // ROLLBACK
         release: jest.fn(),
       };
-      (jest.spyOn(pool, 'connect') as any).mockImplementationOnce(async () => mockClient);
+      ((jest.spyOn(pool, 'connect') as jest.SpyInstance) as any).mockImplementationOnce(async () => mockClient);
 
       const res = await request(app)
         .post('/bookings/105/hide')
@@ -407,7 +407,7 @@ describe('Module 2 - Booking Service Tests (Interim Step 1.5)', () => {
             .mockResolvedValueOnce({ rows: [] }), // ROLLBACK
           release: jest.fn(),
         };
-        (jest.spyOn(pool, 'connect') as any).mockImplementationOnce(async () => mockClient);
+        ((jest.spyOn(pool, 'connect') as jest.SpyInstance) as any).mockImplementationOnce(async () => mockClient);
 
         const res = await request(app)
           .post('/bookings/105/hide')
@@ -435,7 +435,7 @@ describe('Module 2 - Booking Service Tests (Interim Step 1.5)', () => {
       });
       const firstClient = makeMockClient();
       const secondClient = makeMockClient();
-      (jest.spyOn(pool, 'connect') as any)
+      ((jest.spyOn(pool, 'connect') as jest.SpyInstance) as any)
         .mockImplementationOnce(async () => firstClient)
         .mockImplementationOnce(async () => secondClient);
       const token = makeToken(10);
@@ -464,7 +464,7 @@ describe('Module 2 - Booking Service Tests (Interim Step 1.5)', () => {
     });
 
     test('My Bookings excludes only records hidden by the authenticated user', async () => {
-      const querySpy = jest.spyOn(pool, 'query') as any;
+      const querySpy = (jest.spyOn(pool, 'query') as jest.SpyInstance) as any;
       querySpy.mockResolvedValueOnce({ rows: [] });
 
       const res = await request(app)

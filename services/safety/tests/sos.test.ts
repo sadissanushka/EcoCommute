@@ -10,13 +10,13 @@ describe('Step 2.2: SOS Emergency Trigger & Resolution Lifecycle', () => {
   });
 
   const employeeToken = jwt.sign(
-    { id: 5, email: 'emp1@syscolabs.com', role: 'employee', companyId: 1 },
+    { id: 5, email: 'emp1@syscolabs.com', role: 'employee', companyId: 1, corporateVerified: true },
     config.jwtSecret,
     { expiresIn: '1h' }
   );
 
   const adminToken = jwt.sign(
-    { id: 1, email: 'admin@syscolabs.com', role: 'admin', companyId: 1 },
+    { id: 1, email: 'admin@syscolabs.com', role: 'admin', companyId: 1, corporateVerified: true },
     config.jwtSecret,
     { expiresIn: '1h' }
   );
@@ -26,6 +26,20 @@ describe('Step 2.2: SOS Emergency Trigger & Resolution Lifecycle', () => {
   it('rejects unauthenticated SOS trigger with 401', async () => {
     const res = await request(app).post('/safety/sos').send({ tripId: 1 });
     expect(res.status).toBe(401);
+  });
+
+  it('rejects SOS trigger from an unverified corporate account with 403', async () => {
+    const unverifiedToken = jwt.sign(
+      { id: 5, email: 'emp1@syscolabs.com', role: 'employee', companyId: 1, corporateVerified: false },
+      config.jwtSecret,
+      { expiresIn: '1h' }
+    );
+    const res = await request(app)
+      .post('/safety/sos')
+      .set('Authorization', `Bearer ${unverifiedToken}`)
+      .send({ tripId: 1 });
+    expect(res.status).toBe(403);
+    expect(res.body.error.code).toBe('UNVERIFIED_CORPORATE_EMAIL');
   });
 
   it('triggers emergency SOS and records open event', async () => {
@@ -91,7 +105,7 @@ describe('Step 2.2: SOS Emergency Trigger & Resolution Lifecycle', () => {
 
   it('denies resolving another user SOS alert by non-admin employee with 403 FORBIDDEN', async () => {
     const otherEmployeeToken = jwt.sign(
-      { id: 99, email: 'other@syscolabs.com', role: 'employee', companyId: 1 },
+      { id: 99, email: 'other@syscolabs.com', role: 'employee', companyId: 1, corporateVerified: true },
       config.jwtSecret,
       { expiresIn: '1h' }
     );

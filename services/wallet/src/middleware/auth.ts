@@ -18,6 +18,8 @@ export interface AuthenticatedUser {
   email: string;
   role: 'employee' | 'driver' | 'admin' | 'policymaker';
   companyId?: number;
+  corporateVerified: boolean;
+  verified: boolean;
 }
 
 declare global {
@@ -57,6 +59,8 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
       email: decoded.email,
       role: decoded.role || 'employee',
       companyId: decoded.companyId,
+      corporateVerified: decoded.corporateVerified === true,
+      verified: decoded.verified === true,
     };
     next();
   } catch (err: any) {
@@ -84,4 +88,32 @@ export function requireRole(allowedRoles: string[]) {
     }
     next();
   };
+}
+
+// Mirrors services/auth requireVerified: wallet balance, history and top-ups are
+// limited to accounts that completed corporate email OTP verification.
+export function requireVerified(req: Request, res: Response, next: NextFunction): void {
+  if (!req.user) {
+    res.status(401).json({
+      error: {
+        code: 'UNAUTHORIZED',
+        message: 'Authentication required',
+        details: {},
+      },
+    });
+    return;
+  }
+
+  if (!req.user.verified && !req.user.corporateVerified) {
+    res.status(403).json({
+      error: {
+        code: 'UNVERIFIED_CORPORATE_EMAIL',
+        message: 'Account requires corporate email OTP verification',
+        details: {},
+      },
+    });
+    return;
+  }
+
+  next();
 }

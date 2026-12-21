@@ -33,6 +33,7 @@ describe('Safety Service Phase 0 Health & Auth API', () => {
       id: 2,
       email: 'driver1@syscolabs.com',
       role: 'driver',
+      corporateVerified: true,
       companyId: 1,
     };
 
@@ -40,6 +41,17 @@ describe('Safety Service Phase 0 Health & Auth API', () => {
       const res = await request(app).post('/safety/ticket');
       expect(res.status).toBe(401);
       expect(res.body.error).toBe('UNAUTHORIZED');
+    });
+
+    it('rejects ticket requests from unverified corporate accounts with 403', async () => {
+      const token = jwt.sign(
+        { id: 5, email: 'emp1@syscolabs.com', role: 'employee', companyId: 1, corporateVerified: false },
+        config.jwtSecret,
+        { expiresIn: '1h' }
+      );
+      const res = await request(app).post('/safety/ticket').set('Authorization', `Bearer ${token}`);
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('UNVERIFIED_CORPORATE_EMAIL');
     });
 
     it('rejects invalid bearer token with 401', async () => {

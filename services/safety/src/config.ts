@@ -32,4 +32,12 @@ export const config = {
   otpSecret: resolveSecret('OTP_SECRET', 'dev-only-otp-secret-not-for-production'),
   otpTtlMinutes: 10,
   maxOtpAttempts: 5,
+
+  // Outgoing email (OTP delivery). Leave SMTP_HOST empty in development to log mails to the console.
+  smtpHost: (process.env.SMTP_HOST || '').trim(),
+  smtpPort: parseInt(process.env.SMTP_PORT || '587', 10),
+  smtpSecure: (process.env.SMTP_SECURE || 'false').trim().toLowerCase() === 'true',
+  smtpUser: (process.env.SMTP_USER || '').trim(),
+  smtpPass: process.env.SMTP_PASS || '',
+  mailFrom: (process.env.MAIL_FROM || '').trim() || 'EcoCommute <no-reply@ecocommute.local>',
 };

@@ -6,6 +6,7 @@ import { pool } from '../db/pool';
 import {
   requireAuth,
   requireRole,
+  requireVerified,
   extractBearerToken,
   JWT_SECRET,
   JwtUserPayload,
@@ -1197,7 +1198,7 @@ bookingRouter.patch('/vehicles/:id', requireAuth, requireRole('admin'), async (r
 // ============================================================================
 
 // POST /trips/:id/bookings - Transactional booking with cutoff, intelligent allocation, and idempotency
-bookingRouter.post('/trips/:id/bookings', requireAuth, async (req: Request, res: Response) => {
+bookingRouter.post('/trips/:id/bookings', requireAuth, requireVerified, async (req: Request, res: Response) => {
   const tripId = parseInt(req.params.id, 10);
   if (isNaN(tripId)) {
     res.status(400).json({ error: { code: 'INVALID_ID', message: 'Trip ID must be integer', details: {} } });
@@ -1396,7 +1397,7 @@ bookingRouter.post('/trips/:id/bookings', requireAuth, async (req: Request, res:
 });
 
 // GET /bookings/me - List bookings for current user
-bookingRouter.get('/bookings/me', requireAuth, async (req: Request, res: Response) => {
+bookingRouter.get('/bookings/me', requireAuth, requireVerified, async (req: Request, res: Response) => {
   const userId = req.user!.userId;
   try {
     const bookingsResult = await pool.query(
@@ -1434,7 +1435,7 @@ bookingRouter.get('/bookings/me', requireAuth, async (req: Request, res: Respons
 });
 
 // GET /bookings/:id - Get specific booking detail
-bookingRouter.get('/bookings/:id', requireAuth, async (req: Request, res: Response) => {
+bookingRouter.get('/bookings/:id', requireAuth, requireVerified, async (req: Request, res: Response) => {
   const bookingId = parseInt(req.params.id, 10);
   if (isNaN(bookingId)) {
     res.status(400).json({ error: { code: 'INVALID_ID', message: 'Booking ID must be integer', details: {} } });
@@ -1485,7 +1486,7 @@ bookingRouter.get('/bookings/:id', requireAuth, async (req: Request, res: Respon
 });
 
 // GET /bookings/:id/pass - Time-limited HMAC-TOTP boarding pass for booking owner
-bookingRouter.get('/bookings/:id/pass', requireAuth, async (req: Request, res: Response) => {
+bookingRouter.get('/bookings/:id/pass', requireAuth, requireVerified, async (req: Request, res: Response) => {
   const bookingId = parseInt(req.params.id, 10);
   if (isNaN(bookingId)) {
     res.status(400).json({ error: { code: 'INVALID_ID', message: 'Booking ID must be integer', details: {} } });
@@ -1555,7 +1556,7 @@ bookingRouter.get('/bookings/:id/pass', requireAuth, async (req: Request, res: R
 });
 
 // POST /bookings/:id/hide - Hide an already-cancelled booking for its owner
-bookingRouter.post('/bookings/:id/hide', requireAuth, async (req: Request, res: Response) => {
+bookingRouter.post('/bookings/:id/hide', requireAuth, requireVerified, async (req: Request, res: Response) => {
   const bookingId = parseInt(req.params.id, 10);
   if (isNaN(bookingId)) {
     res.status(400).json({ error: { code: 'INVALID_ID', message: 'Booking ID must be integer', details: {} } });
@@ -1622,7 +1623,7 @@ bookingRouter.post('/bookings/:id/hide', requireAuth, async (req: Request, res: 
 });
 
 // DELETE /bookings/:id - Cancel booking, release seats, and automatically promote waitlisted users (M2-06)
-bookingRouter.delete('/bookings/:id', requireAuth, async (req: Request, res: Response) => {
+bookingRouter.delete('/bookings/:id', requireAuth, requireVerified, async (req: Request, res: Response) => {
   const bookingId = parseInt(req.params.id, 10);
   if (isNaN(bookingId)) {
     res.status(400).json({ error: { code: 'INVALID_ID', message: 'Booking ID must be integer', details: {} } });
@@ -1827,7 +1828,7 @@ bookingRouter.delete('/bookings/:id', requireAuth, async (req: Request, res: Res
 // ============================================================================
 
 // POST /trips/:id/waitlist - Join FIFO waitlist
-bookingRouter.post('/trips/:id/waitlist', requireAuth, async (req: Request, res: Response) => {
+bookingRouter.post('/trips/:id/waitlist', requireAuth, requireVerified, async (req: Request, res: Response) => {
   const tripId = parseInt(req.params.id, 10);
   if (isNaN(tripId)) {
     res.status(400).json({ error: { code: 'INVALID_ID', message: 'Trip ID must be integer', details: {} } });
@@ -1964,7 +1965,7 @@ bookingRouter.post('/trips/:id/waitlist', requireAuth, async (req: Request, res:
 });
 
 // GET /trips/:id/waitlist/me - View own waitlist status for a trip
-bookingRouter.get('/trips/:id/waitlist/me', requireAuth, async (req: Request, res: Response) => {
+bookingRouter.get('/trips/:id/waitlist/me', requireAuth, requireVerified, async (req: Request, res: Response) => {
   const tripId = parseInt(req.params.id, 10);
   if (isNaN(tripId)) {
     res.status(400).json({ error: { code: 'INVALID_ID', message: 'Trip ID must be integer', details: {} } });
@@ -2014,7 +2015,7 @@ bookingRouter.get('/trips/:id/waitlist/me', requireAuth, async (req: Request, re
 });
 
 // DELETE /trips/:id/waitlist/me - Leave/withdraw from waitlist
-bookingRouter.delete('/trips/:id/waitlist/me', requireAuth, async (req: Request, res: Response) => {
+bookingRouter.delete('/trips/:id/waitlist/me', requireAuth, requireVerified, async (req: Request, res: Response) => {
   const tripId = parseInt(req.params.id, 10);
   if (isNaN(tripId)) {
     res.status(400).json({ error: { code: 'INVALID_ID', message: 'Trip ID must be integer', details: {} } });
@@ -2108,15 +2109,15 @@ const getUserWaitlistsHandler = async (req: Request, res: Response) => {
   }
 };
 
-bookingRouter.get('/waitlist/me', requireAuth, getUserWaitlistsHandler);
-bookingRouter.get('/trips/waitlist/me', requireAuth, getUserWaitlistsHandler);
+bookingRouter.get('/waitlist/me', requireAuth, requireVerified, getUserWaitlistsHandler);
+bookingRouter.get('/trips/waitlist/me', requireAuth, requireVerified, getUserWaitlistsHandler);
 
 // ============================================================================
 // 5. TEMPORARY SEAT HOLDS (M2-07)
 // ============================================================================
 
 // POST /trips/:id/holds - Create temporary seat hold
-bookingRouter.post('/trips/:id/holds', requireAuth, async (req: Request, res: Response) => {
+bookingRouter.post('/trips/:id/holds', requireAuth, requireVerified, async (req: Request, res: Response) => {
   const tripId = parseInt(req.params.id, 10);
   if (isNaN(tripId)) {
     res.status(400).json({ error: { code: 'INVALID_ID', message: 'Trip ID must be integer', details: {} } });
@@ -2282,7 +2283,7 @@ bookingRouter.post('/trips/:id/holds', requireAuth, async (req: Request, res: Re
 });
 
 // GET /trips/:id/holds/:holdId - Retrieve hold details and remaining seconds
-bookingRouter.get('/trips/:id/holds/:holdId', requireAuth, async (req: Request, res: Response) => {
+bookingRouter.get('/trips/:id/holds/:holdId', requireAuth, requireVerified, async (req: Request, res: Response) => {
   const tripId = parseInt(req.params.id, 10);
   const holdId = parseInt(req.params.holdId, 10);
   if (isNaN(tripId) || isNaN(holdId)) {
@@ -2345,7 +2346,7 @@ bookingRouter.get('/trips/:id/holds/:holdId', requireAuth, async (req: Request, 
 });
 
 // POST /trips/:id/holds/:holdId/confirm - Confirm active hold into booking
-bookingRouter.post('/trips/:id/holds/:holdId/confirm', requireAuth, async (req: Request, res: Response) => {
+bookingRouter.post('/trips/:id/holds/:holdId/confirm', requireAuth, requireVerified, async (req: Request, res: Response) => {
   const tripId = parseInt(req.params.id, 10);
   const holdId = parseInt(req.params.holdId, 10);
   if (isNaN(tripId) || isNaN(holdId)) {
@@ -2574,7 +2575,7 @@ bookingRouter.post('/trips/:id/holds/:holdId/confirm', requireAuth, async (req: 
 });
 
 // DELETE /trips/:id/holds/:holdId - Release hold early
-bookingRouter.delete('/trips/:id/holds/:holdId', requireAuth, async (req: Request, res: Response) => {
+bookingRouter.delete('/trips/:id/holds/:holdId', requireAuth, requireVerified, async (req: Request, res: Response) => {
   const tripId = parseInt(req.params.id, 10);
   const holdId = parseInt(req.params.holdId, 10);
   if (isNaN(tripId) || isNaN(holdId)) {

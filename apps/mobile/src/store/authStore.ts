@@ -33,6 +33,7 @@ interface AuthState {
   setTokens: (accessToken: string, refreshToken: string) => void;
   setUser: (user: UserProfile) => void;
   login: (tokens: AuthTokens, user: UserProfile) => Promise<void>;
+  applyVerification: (tokens: AuthTokens, corporateVerified: boolean) => Promise<void>;
   logout: () => Promise<void>;
   initializeAuth: () => Promise<void>;
 }
@@ -70,6 +71,28 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       await saveSession(tokens, user);
     } catch (err) {
       console.warn('Failed to persist session to secure keystore:', err);
+    }
+  },
+
+  // Stores the token pair issued after corporate email OTP confirmation and
+  // updates the profile's verified flag (in memory and in the secure keystore).
+  applyVerification: async (tokens: AuthTokens, corporateVerified: boolean) => {
+    const currentUser = get().user;
+    const updatedUser = currentUser ? { ...currentUser, corporateVerified } : null;
+
+    set({
+      accessToken: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+      user: updatedUser,
+      isAuthenticated: true,
+    });
+
+    if (updatedUser) {
+      try {
+        await saveSession(tokens, updatedUser);
+      } catch (err) {
+        console.warn('Failed to persist verified session to secure keystore:', err);
+      }
     }
   },
 

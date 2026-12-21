@@ -8,7 +8,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGIS_HOST_PORT:-5432}:5432"
     volumes:
       - ./docker/initdb.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
       - ./docker/seed.sql:/docker-entrypoint-initdb.d/02_seed.sql:ro
@@ -171,6 +171,12 @@ services:
       JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-change-me}
       OTP_SECRET: ${OTP_SECRET:-dev-only-otp-secret-change-me}
       NODE_ENV: ${NODE_ENV:-production}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      MAIL_FROM: ${MAIL_FROM:-EcoCommute <no-reply@example.com>}
     ports:
       - "127.0.0.1:14400:4400"
     healthcheck:
@@ -259,7 +265,7 @@ services:
 
   commuter-web:
     build:
-      context: ./apps/commuter-web
+      context: ./apps/commuter-mobile-app
       dockerfile: Dockerfile
     container_name: shuttle_commuter_web
     restart: unless-stopped
@@ -267,7 +273,7 @@ services:
       gateway:
         condition: service_started
     ports:
-      - "127.0.0.1:5173:80"
+      - "127.0.0.1:${COMMUTER_WEB_HOST_PORT:-5173}:80"
 
   tileserver:
     image: maptiler/tileserver-gl:latest
