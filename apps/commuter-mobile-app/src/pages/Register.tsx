@@ -41,7 +41,7 @@ export const Register: React.FC<RegisterProps> = ({ onSuccess, onGoToLogin }) =>
     }
 
     if (!email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-      setError('Please enter a valid corporate email address');
+      setError('Please enter a valid email address');
       return;
     }
 
@@ -66,12 +66,12 @@ export const Register: React.FC<RegisterProps> = ({ onSuccess, onGoToLogin }) =>
         workCode: workCode.trim() || undefined,
       });
 
-      setSuccess(`Account registered successfully for ${user.email}! Redirecting to sign in...`);
+      setSuccess(`Account registered successfully for ${user.email}! Redirecting to email verification...`);
       setTimeout(() => {
         onSuccess(user, email.trim().toLowerCase());
       }, 1500);
     } catch (err: any) {
-      setError(err.message || 'Registration failed. Corporate domain must be authorized.');
+      setError(err.message || 'Registration failed. Please check your details and try again.');
     } finally {
       setLoading(false);
     }
@@ -155,9 +155,9 @@ export const Register: React.FC<RegisterProps> = ({ onSuccess, onGoToLogin }) =>
             <div className="flex flex-col gap-1.5">
               <div className="flex items-center justify-between">
                 <label className="text-xs font-semibold text-on-surface" htmlFor="reg-email">
-                  Corporate Email
+                  Email
                 </label>
-                <span className="text-[11px] text-secondary font-medium">Domain verification required</span>
+                <span className="text-[11px] text-secondary font-medium">Email verification required</span>
               </div>
               <div className="relative flex items-center">
                 <span className="material-symbols-outlined absolute left-3.5 text-outline text-[20px] pointer-events-none">
