@@ -269,7 +269,7 @@ describe('Module 2 - Authentication Service Tests (Interim Step 1.5)', () => {
           .mockResolvedValueOnce({ rows: [] }), // COMMIT
         release: jest.fn(),
       };
-      jest.spyOn(pool as any, 'connect').mockResolvedValueOnce(mockClient as any);
+      (jest.spyOn(pool, 'connect') as jest.SpyInstance).mockResolvedValueOnce(mockClient);
 
       const res = await request(app).post('/auth/register').send({
         email: 'someone@gmail.com',
@@ -300,7 +300,7 @@ describe('Module 2 - Authentication Service Tests (Interim Step 1.5)', () => {
           .mockResolvedValueOnce({ rows: [] }), // COMMIT
         release: jest.fn(),
       };
-      jest.spyOn(pool as any, 'connect').mockResolvedValueOnce(mockClient as any);
+      (jest.spyOn(pool, 'connect') as jest.SpyInstance).mockResolvedValueOnce(mockClient);
 
       const res = await request(app).post('/auth/register').send({
         email: 'someone@gmail.com',
@@ -322,7 +322,7 @@ describe('Module 2 - Authentication Service Tests (Interim Step 1.5)', () => {
           .mockResolvedValueOnce({ rows: [] }), // ROLLBACK
         release: jest.fn(),
       };
-      jest.spyOn(pool as any, 'connect').mockResolvedValueOnce(mockClient as any);
+      (jest.spyOn(pool, 'connect') as jest.SpyInstance).mockResolvedValueOnce(mockClient);
 
       const res = await request(app).post('/auth/register').send({
         email: 'someone@gmail.com',
@@ -365,7 +365,7 @@ describe('Module 2 - Authentication Service Tests (Interim Step 1.5)', () => {
           .mockResolvedValueOnce({ rows: [] }), // COMMIT
         release: jest.fn(),
       };
-      jest.spyOn(pool as any, 'connect').mockResolvedValueOnce(mockClient as any);
+      (jest.spyOn(pool, 'connect') as jest.SpyInstance).mockResolvedValueOnce(mockClient);
 
       const res = await request(app).post('/auth/refresh').send({ refreshToken });
       expect(res.status).toBe(401);
@@ -384,11 +384,11 @@ describe('Module 2 - Authentication Service Tests (Interim Step 1.5)', () => {
         verified: true,
       });
 
-      const querySpy = jest.spyOn(pool as any, 'query')
-        .mockResolvedValueOnce({ rows: [] } as any)
+      const querySpy = (jest.spyOn(pool, 'query') as jest.SpyInstance)
+        .mockResolvedValueOnce({ rows: [] })
         .mockResolvedValueOnce({
           rows: [{ id: 5, email: 'emp1@syscolabs.com', full_name: 'Emp One', phone: null }],
-        } as any);
+        });
 
       const res = await request(app)
         .patch('/auth/me')
