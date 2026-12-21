@@ -178,9 +178,13 @@ async function request<T>(path: string, options: RequestInit = {}, _isRetry = fa
     }
 
     const errorObj = new Error(message);
-    (errorObj as any).code = data?.error?.code;
+    // Most services nest the code ({ error: { code } }); the safety OTP routes return it flat ({ error: 'CODE' }).
+    (errorObj as any).code = typeof data?.error === 'string' ? data.error : data?.error?.code;
     (errorObj as any).status = res.status;
     (errorObj as any).details = data?.error?.details;
+    if (typeof data?.attemptsRemaining === 'number') {
+      (errorObj as any).attemptsRemaining = data.attemptsRemaining;
+    }
     throw errorObj;
   }
 
@@ -278,9 +282,23 @@ export const authApi = {
       throw new Error('Authentication tokens were not returned by the server');
     }
 
-    // Do NOT call setTokens(tokens, user) here.
-    // Registration redirects to Login page so user explicitly signs in.
+    // Keep the new session: the user goes straight to corporate email verification,
+    // which needs the refresh token to pick up the verified flag afterwards.
+    setTokens(tokens, user);
     return { user, tokens };
+  },
+
+  /**
+   * Rotates the token pair via POST /auth/refresh (which re-reads corporate_verified)
+   * and reloads the profile. Call after OTP confirmation so the new access token
+   * carries corporateVerified = true.
+   */
+  async refreshSession(): Promise<User | null> {
+    const accessToken = await tryRefreshAccessToken();
+    if (!accessToken) {
+      return null;
+    }
+    return this.getMe();
   },
   
   async getMe(): Promise<User | null> {
@@ -357,7 +375,7 @@ export const authApi = {
 
 // 2. Safety & Corporate OTP API
 export const safetyApi = {
-  async requestOtp(email: string): Promise<{ success: boolean; message: string }> {
+  async requestOtp(email: string): Promise<{ status: string; message: string; alreadyVerified?: boolean }> {
     return await request<any>('/otp/request', {
       method: 'POST',
       body: JSON.stringify({ email }),
