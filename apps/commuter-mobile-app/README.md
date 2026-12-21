@@ -38,7 +38,7 @@ Modern, corporate sustainable transit web application built with **React**, **Ty
 ## Getting Started
 
 ```bash
-cd apps/commuter-web
+cd apps/commuter-mobile-app
 npm install
 npm run dev
 ```

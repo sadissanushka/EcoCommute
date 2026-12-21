@@ -259,7 +259,7 @@ services:
 
   commuter-web:
     build:
-      context: ./apps/commuter-web
+      context: ./apps/commuter-mobile-app
       dockerfile: Dockerfile
     container_name: shuttle_commuter_web
     restart: unless-stopped
