@@ -390,8 +390,15 @@ describe('Module 2 — Multi-User Employee Isolation & Concurrency Verification'
             return { rows: [{ id: 50, user_id: 101, trip_id: 1, status: 'confirmed' }] };
           }
           // 2. Lock trip row
-          if (sql.includes('SELECT id, vehicle_id, status FROM booking.shuttle_trips WHERE id = $1')) {
-            return { rows: [{ id: 1, vehicle_id: 1, status: 'scheduled' }] };
+          if (sql.includes('FROM booking.shuttle_trips WHERE id = $1')) {
+            return {
+              rows: [{
+                id: 1,
+                vehicle_id: 1,
+                status: 'scheduled',
+                booking_cutoff_at: new Date(Date.now() + 3600_000).toISOString(),
+              }],
+            };
           }
           // 3. Release seat assignments
           if (sql.includes('UPDATE booking.seat_assignments SET status = \'released\'')) {
