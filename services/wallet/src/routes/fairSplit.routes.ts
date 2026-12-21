@@ -31,7 +31,7 @@ fairSplitRouter.post('/calculate', (req: Request, res: Response) => {
     res.status(500).json({
       error: {
         code: 'SPLIT_CALCULATION_ERROR',
-        message: err.message || 'Error occurred during fair split calculation',
+        message: process.env.NODE_ENV === 'production' ? 'Error occurred during fair split calculation' : (err.message || 'Error occurred during fair split calculation'),
         details: {},
       },
     });
@@ -78,7 +78,7 @@ fairSplitRouter.post('/shapley-compare', (req: Request, res: Response) => {
     res.status(500).json({
       error: {
         code: 'SHAPLEY_CALCULATION_ERROR',
-        message: err.message || 'Error evaluating Shapley values',
+        message: process.env.NODE_ENV === 'production' ? 'Error evaluating Shapley values' : (err.message || 'Error evaluating Shapley values'),
         details: {},
       },
     });

@@ -133,23 +133,24 @@ export function calculateFairSplit(input: FairSplitInput): FairSplitResult {
   // Edge case: exactly 1 passenger
   if (passengers.length === 1) {
     const p = passengers[0];
-    const subsidyMinor = Math.round((sharedExtraCostMinor * companySubsidyPct) / 100);
-    const netPay = Math.max(minimumFareMinor, sharedExtraCostMinor - subsidyMinor);
+    const effectiveShare = Math.max(sharedExtraCostMinor, minimumFareMinor);
+    const subsidyMinor = Math.round((effectiveShare * companySubsidyPct) / 100);
+    const netPay = effectiveShare - subsidyMinor;
 
     return {
       totalTripCostMinor,
       driverSoloCostMinor,
       sharedExtraCostMinor,
-      driverReimbursementMinor: sharedExtraCostMinor,
+      driverReimbursementMinor: effectiveShare,
       totalPassengerPaidMinor: netPay,
       companySubsidyPaidMinor: subsidyMinor,
-      isExactBalance: true,
+      isExactBalance: effectiveShare === sharedExtraCostMinor,
       passengers: [
         {
           userId: p.userId,
           weight: Math.max(p.marginalDetourKm, epsilonFloorKm),
           rawShareMinor: sharedExtraCostMinor,
-          finalShareMinor: sharedExtraCostMinor,
+          finalShareMinor: effectiveShare,
           subsidizedMinor: subsidyMinor,
           netPassengerPayMinor: netPay,
           marginalDetourKm: p.marginalDetourKm,
@@ -162,20 +163,22 @@ export function calculateFairSplit(input: FairSplitInput): FairSplitResult {
   const weights = passengers.map((p) => Math.max(p.marginalDetourKm, epsilonFloorKm));
   const sumWeights = weights.reduce((acc, w) => acc + w, 0);
 
-  // Allocate exact minor units via Largest Remainder
-  const allocatedShares = allocateLargestRemainder(sharedExtraCostMinor, weights);
+  // Reserve minimumFareMinor per passenger up front when total allows, then allocate remaining
+  // marginal cost via Largest Remainder so sum(finalShareMinor) === sharedExtraCostMinor ALWAYS holds.
+  const applyMinimumBase =
+    minimumFareMinor > 0 && sharedExtraCostMinor >= minimumFareMinor * passengers.length;
+  const distributableTotal = applyMinimumBase
+    ? sharedExtraCostMinor - minimumFareMinor * passengers.length
+    : sharedExtraCostMinor;
+  const remainderShares = allocateLargestRemainder(distributableTotal, weights);
+  const allocatedShares = remainderShares.map((s) => (applyMinimumBase ? minimumFareMinor + s : s));
 
   let totalPassengerPaidMinor = 0;
   let companySubsidyPaidMinor = 0;
 
   const passengerResults: PassengerSplitResult[] = passengers.map((p, index) => {
     const rawShare = (weights[index] / sumWeights) * sharedExtraCostMinor;
-    let finalShare = allocatedShares[index];
-
-    // Check minimum fare
-    if (finalShare < minimumFareMinor && sharedExtraCostMinor >= minimumFareMinor * passengers.length) {
-      finalShare = minimumFareMinor;
-    }
+    const finalShare = allocatedShares[index];
 
     // Apply company subsidy
     const subsidizedMinor = Math.round((finalShare * companySubsidyPct) / 100);
@@ -202,7 +205,7 @@ export function calculateFairSplit(input: FairSplitInput): FairSplitResult {
     totalTripCostMinor,
     driverSoloCostMinor,
     sharedExtraCostMinor,
-    driverReimbursementMinor: sharedExtraCostMinor,
+    driverReimbursementMinor: sumFinalShares,
     totalPassengerPaidMinor,
     companySubsidyPaidMinor,
     isExactBalance,

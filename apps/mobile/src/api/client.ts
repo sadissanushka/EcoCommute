@@ -54,13 +54,16 @@ export const apiClient = axios.create({
   },
 });
 
-// Helper for generating UUID v4 in React Native without external polyfill
+let requestSequence = 0;
+
+// Helper for generating unique Request-Id without Math.random()
 function generateRequestId(): string {
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-    const r = (Math.random() * 16) | 0;
-    const v = c === 'x' ? r : (r & 0x3) | 0x8;
-    return v.toString(16);
-  });
+  const cryptoObj = (globalThis as any)?.crypto;
+  if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
+    return cryptoObj.randomUUID();
+  }
+  requestSequence += 1;
+  return `req-${Date.now()}-${requestSequence}`;
 }
 
 // Request Interceptor: Attach Bearer Token & Request-Id
