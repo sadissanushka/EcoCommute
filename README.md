@@ -13,7 +13,7 @@
 | **Module 3** | **Wallet & Carbon Accounting** (Double-entry append-only LKR-cents ledger, DEFRA 2024 GHG, Marginal Detour Fair-Split, DB Migrations) | Zainy T.N.S. (`244236B`) | `services/wallet`, `infra/migrations`, `apps/mobile` | `8083` (`3003` local) |
 | **Module 4** | **Safety Layer & Real-Time Telematics** (WebSocket GPS rooms, Haversine route-deviation ladder, Manual/Auto SOS, Corporate OTP, Nginx TLS) | Amaraweera M.T.P. (`244015X`) | `services/safety`, `infra/nginx` | `4400` |
 | **Module 5** | **Admin & Government Dashboards + Privacy Engine** (ETL, Materialized Views, $k$-Anonymity, Laplace $\varepsilon$-DP, Privacy Budget Ledger) | Kulapputhanthri A.J. (`244108K`) | `services/analytics`, `apps/dashboards` | `8085`, `3005` |
-| **Web Client** | **Unified Commuter Web Portal** (Map Studio, Ride Matching, Shuttle Booking, My Bookings, Wallet, Live Tracking, SOS) | Shared (`apps/commuter-web`) | `apps/commuter-web` | `5173` |
+| **Web Client** | **Unified Commuter Web Portal** (Map Studio, Ride Matching, Shuttle Booking, My Bookings, Wallet, Live Tracking, SOS) | Shared (`apps/commuter-mobile-app`) | `apps/commuter-mobile-app` | `5173` |
 
 ---
 
@@ -83,7 +83,7 @@ npm install
 npm run dev
 
 # Commuter Web (:5173)
-cd apps/commuter-web
+cd apps/commuter-mobile-app
 npm install
 npm run dev
 ```
@@ -106,7 +106,7 @@ cd services/booking && npm test
 cd services/auth && npm test
 
 # Commuter Web Production Build
-cd apps/commuter-web && npm run build
+cd apps/commuter-mobile-app && npm run build
 ```
 
 ---

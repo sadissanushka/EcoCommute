@@ -128,7 +128,7 @@ jobs:
 
       - name: Verify Commuter Web Build
         run: |
-          cd apps/commuter-web
+          cd apps/commuter-mobile-app
           npm ci
           npm run build
 
