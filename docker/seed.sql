@@ -1,6 +1,6 @@
 -- ============================================================================
 -- Corporate Employee Shuttle Platform - Seed Data v0
--- 1 Company, 10 Users (4 roles), 3 Vehicles, 2 Shuttle Routes, 10 Trips
+-- 1 Company, 10 Users (4 roles), 3 Vehicles, 2 Shuttle Routes, 11 Trips
 -- Group 05 "Stack Kings" - Module 2 (Chamara WPR - 234250D)
 -- ============================================================================
 
@@ -177,7 +177,7 @@ ON CONFLICT (id) DO UPDATE SET
 
 SELECT setval('booking.shuttle_routes_id_seq', (SELECT MAX(id) FROM booking.shuttle_routes));
 
--- 8. Seed 10 Shuttle Trips (Morning & Evening Peak Schedules across 3 days)
+-- 8. Seed 11 Shuttle Trips (Morning & Evening Peak Schedules across 3 days)
 INSERT INTO booking.shuttle_trips (id, route_id, vehicle_id, driver_id, depart_at, arrive_at, status, booking_cutoff_at)
 VALUES
   -- Route 1 (Kaduwela Express) - 5 Trips
@@ -192,7 +192,10 @@ VALUES
   (7,  2, 1, 1, now() + interval '5 hours',            now() + interval '6 hours 15 minutes', 'scheduled', now() + interval '4 hours 30 minutes'),
   (8,  2, 2, 2, now() + interval '9 hours',            now() + interval '10 hours 15 minutes','scheduled', now() + interval '8 hours 30 minutes'),
   (9,  2, 3, 1, now() + interval '13 hours',           now() + interval '14 hours 15 minutes','scheduled', now() + interval '12 hours 30 minutes'),
-  (10, 2, 1, 2, now() + interval '18 hours',           now() + interval '19 hours 15 minutes','scheduled', now() + interval '17 hours 30 minutes')
+  (10, 2, 1, 2, now() + interval '18 hours',           now() + interval '19 hours 15 minutes','scheduled', now() + interval '17 hours 30 minutes'),
+
+  -- Extra demo trip: 14-seat HiAce for testing booking and seat selection
+  (11, 1, 2, 2, now() + interval '1 day', now() + interval '1 day 1 hour', 'scheduled', now() + interval '23 hours')
 ON CONFLICT (id) DO UPDATE SET
   route_id = EXCLUDED.route_id,
   vehicle_id = EXCLUDED.vehicle_id,

@@ -189,6 +189,7 @@ authRouter.post('/register', async (req: Request, res: Response) => {
       },
     });
   } finally {
+    
     client.release();
   }
 });
