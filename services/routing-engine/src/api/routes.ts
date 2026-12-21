@@ -10,7 +10,7 @@ import { RouteOverlapMatcher } from '../matching/matcher.js';
 import { MultiStopOptimizer } from '../matching/multiStop.js';
 import { LatLng, RouteLegSummary } from '../types/index.js';
 import { createRateLimiter } from './rateLimit.js';
-import { requireAuth } from './auth.js';
+import { requireAuth, requireVerified } from './auth.js';
 
 export function createRouter(graph: RoadGraph): Router {
   const router = Router();
@@ -212,7 +212,7 @@ export function createRouter(graph: RoadGraph): Router {
   });
 
   // 3. /rides endpoint — Create & List Ride Offers and Requests (Step 3.4)
-  router.post('/rides', requireAuth, async (req: Request, res: Response) => {
+  router.post('/rides', requireAuth, requireVerified, async (req: Request, res: Response) => {
     const parseResult = RideOfferSchema.safeParse(req.body);
     if (!parseResult.success) {
       res.status(400).json({ error: 'Invalid ride submission', details: parseResult.error.format() });
@@ -255,7 +255,7 @@ export function createRouter(graph: RoadGraph): Router {
     }
   });
 
-  router.get('/rides', requireAuth, (_req: Request, res: Response) => {
+  router.get('/rides', requireAuth, requireVerified, (_req: Request, res: Response) => {
     res.json({
       offers: matcher.getPublicOffers(),
       requests: matcher.getPublicRequests(),
@@ -263,7 +263,7 @@ export function createRouter(graph: RoadGraph): Router {
   });
 
   // 4. /matches endpoint — Ranked Candidate Matches with Detour Limit (Step 3.3 & 3.4)
-  router.get('/matches', requireAuth, computeRateLimiter, (req: Request, res: Response) => {
+  router.get('/matches', requireAuth, requireVerified, computeRateLimiter, (req: Request, res: Response) => {
     const { requestId, offerId, rideId, greedy } = req.query;
     const targetRideId = (rideId || requestId) as string | undefined;
 
@@ -314,7 +314,7 @@ export function createRouter(graph: RoadGraph): Router {
     });
   });
 
-  router.post('/matches', requireAuth, (req: Request, res: Response) => {
+  router.post('/matches', requireAuth, requireVerified, (req: Request, res: Response) => {
     const parseResult = EvaluateMatchSchema.safeParse(req.body);
     if (!parseResult.success) {
       res.status(400).json({ error: 'Invalid offer/request match evaluation payload', details: parseResult.error.format() });
@@ -338,7 +338,7 @@ export function createRouter(graph: RoadGraph): Router {
   });
 
   // 4b. Confirm match & publish route_boundaries to Module 4 Safety (Contract C2)
-  router.post('/matches/confirm', requireAuth, async (req: Request, res: Response) => {
+  router.post('/matches/confirm', requireAuth, requireVerified, async (req: Request, res: Response) => {
     const parseResult = ConfirmMatchSchema.safeParse(req.body);
     if (!parseResult.success) {
       res.status(400).json({ error: 'offerId, requestId, and integer tripId are required to confirm a match', details: parseResult.error.format() });

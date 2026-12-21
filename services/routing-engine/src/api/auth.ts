@@ -6,6 +6,8 @@ export interface RoutingJwtUser {
   email: string;
   role: string;
   companyId?: number | null;
+  corporateVerified: boolean;
+  verified: boolean;
 }
 
 declare global {
@@ -72,13 +74,23 @@ export function verifyHs256Jwt(token: string): RoutingJwtUser | null {
       email: String(payload.email || ''),
       role: String(payload.role || 'employee'),
       companyId: payload.companyId ?? payload.company_id ?? null,
+      corporateVerified: payload.corporateVerified === true,
+      verified: payload.verified === true,
     };
   } catch {
     return null;
   }
 }
 
-export function signTestJwt(payload: { userId: number; email: string; role?: string; companyId?: number }): string {
+// Test fixtures are verified commuters unless a test explicitly passes corporateVerified: false.
+export function signTestJwt(payload: {
+  userId: number;
+  email: string;
+  role?: string;
+  companyId?: number;
+  corporateVerified?: boolean;
+}): string {
+  const corporateVerified = payload.corporateVerified ?? true;
   const header = base64UrlEncode(Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })));
   const body = base64UrlEncode(
     Buffer.from(
@@ -88,6 +100,8 @@ export function signTestJwt(payload: { userId: number; email: string; role?: str
         email: payload.email,
         role: payload.role || 'employee',
         companyId: payload.companyId ?? 1,
+        corporateVerified,
+        verified: corporateVerified,
         exp: Math.floor(Date.now() / 1000) + 3600,
       })
     )
@@ -119,5 +133,33 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
   }
 
   req.user = user;
+  next();
+}
+
+// Mirrors services/auth requireVerified: carpool ride offers/requests and matching
+// are limited to accounts that completed corporate email OTP verification.
+export function requireVerified(req: Request, res: Response, next: NextFunction): void {
+  if (!req.user) {
+    res.status(401).json({
+      error: {
+        code: 'UNAUTHORIZED',
+        message: 'Authentication required',
+        details: {},
+      },
+    });
+    return;
+  }
+
+  if (!req.user.verified && !req.user.corporateVerified) {
+    res.status(403).json({
+      error: {
+        code: 'UNVERIFIED_CORPORATE_EMAIL',
+        message: 'Account requires corporate email OTP verification',
+        details: {},
+      },
+    });
+    return;
+  }
+
   next();
 }

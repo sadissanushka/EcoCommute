@@ -11,6 +11,7 @@ export interface AuthUser {
   email: string;
   role: UserRole;
   companyId: number;
+  corporateVerified: boolean;
 }
 
 export interface WsTicket {
@@ -19,6 +20,7 @@ export interface WsTicket {
   email: string;
   role: UserRole;
   companyId: number;
+  corporateVerified: boolean;
   expiresAt: number; // Unix timestamp ms
 }
 
