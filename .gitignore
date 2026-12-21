@@ -51,3 +51,9 @@ android/app/src/main/assets/index.android.bundle*
 .next/
 __pycache__/
 *.py[cod]
+
+# AI / LLM agent instructions
+AGENTS.md
+GEMINI.md
+CLAUDE.md
+COPILOT.md
