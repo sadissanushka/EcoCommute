@@ -3,6 +3,10 @@ export type AuthStackParamList = {
   Register: undefined;
 };
 
+export type VerifyStackParamList = {
+  VerifyEmail: undefined;
+};
+
 export type MainTabParamList = {
   Rides: undefined;
   Shuttles: undefined;

@@ -7,10 +7,11 @@ import { Text } from 'react-native';
 import { useAuthStore } from '../store/authStore';
 import { Colors } from '../theme';
 import { Loader } from '../components/Loader';
-import { AuthStackParamList, MainTabParamList } from './types';
+import { AuthStackParamList, MainTabParamList, VerifyStackParamList } from './types';
 
 import { LoginScreen } from '../screens/LoginScreen';
 import { RegisterScreen } from '../screens/RegisterScreen';
+import { VerifyEmailScreen } from '../screens/VerifyEmailScreen';
 import { RidesScreen } from '../screens/RidesScreen';
 import { ShuttlesScreen } from '../screens/ShuttlesScreen';
 import { WalletScreen } from '../screens/WalletScreen';
@@ -19,6 +20,7 @@ import { ProfileScreen } from '../screens/ProfileScreen';
 
 const AuthStack = createStackNavigator<AuthStackParamList>();
 const Tab = createBottomTabNavigator<MainTabParamList>();
+const VerifyStack = createStackNavigator<VerifyStackParamList>();
 
 const AuthNavigator = () => {
   return (
@@ -31,6 +33,20 @@ const AuthNavigator = () => {
       <AuthStack.Screen name="Login" component={LoginScreen} />
       <AuthStack.Screen name="Register" component={RegisterScreen} />
     </AuthStack.Navigator>
+  );
+};
+
+// Signed-in users who have not completed corporate email OTP only get this screen.
+const VerifyNavigator = () => {
+  return (
+    <VerifyStack.Navigator
+      screenOptions={{
+        headerShown: false,
+        cardStyle: { backgroundColor: Colors.bgDark },
+      }}
+    >
+      <VerifyStack.Screen name="VerifyEmail" component={VerifyEmailScreen} />
+    </VerifyStack.Navigator>
   );
 };
 
@@ -74,6 +90,7 @@ const MainNavigator = () => {
 
 export const AppNavigator = () => {
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
+  const isCorporateVerified = useAuthStore((state) => state.user?.corporateVerified === true);
   const isRestoringSession = useAuthStore((state) => state.isRestoringSession);
   const initializeAuth = useAuthStore((state) => state.initializeAuth);
 
@@ -87,7 +104,13 @@ export const AppNavigator = () => {
 
   return (
     <NavigationContainer>
-      {isAuthenticated ? <MainNavigator /> : <AuthNavigator />}
+      {!isAuthenticated ? (
+        <AuthNavigator />
+      ) : isCorporateVerified ? (
+        <MainNavigator />
+      ) : (
+        <VerifyNavigator />
+      )}
     </NavigationContainer>
   );
 };

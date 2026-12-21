@@ -336,4 +336,69 @@ describe('EcoCommute Mobile App – Phase 1: Authentication & Session Tests', ()
       expect(state.user?.role).not.toBe('driver');
     });
   });
+
+  // ==========================================================================
+  // 6. CORPORATE EMAIL OTP VERIFICATION
+  // ==========================================================================
+  describe('Corporate Email Verification', () => {
+    const unverifiedUser: UserProfile = { ...mockUser, corporateVerified: false };
+    const verifiedTokens = {
+      accessToken: 'post-otp-access-token',
+      refreshToken: 'post-otp-refresh-token',
+    };
+
+    test('Newly registered user starts unverified', async () => {
+      await useAuthStore.getState().login(mockTokens, unverifiedUser);
+      const state = useAuthStore.getState();
+      expect(state.isAuthenticated).toBe(true);
+      expect(state.user?.corporateVerified).toBe(false);
+    });
+
+    test('applyVerification stores refreshed tokens and flips corporateVerified in memory and keystore', async () => {
+      await useAuthStore.getState().login(mockTokens, unverifiedUser);
+
+      await useAuthStore.getState().applyVerification(verifiedTokens, true);
+
+      const state = useAuthStore.getState();
+      expect(state.user?.corporateVerified).toBe(true);
+      expect(state.user?.email).toBe(unverifiedUser.email);
+      expect(state.accessToken).toBe('post-otp-access-token');
+      expect(state.refreshToken).toBe('post-otp-refresh-token');
+      expect(state.isAuthenticated).toBe(true);
+
+      const stored = await getSession();
+      expect(stored?.tokens.accessToken).toBe('post-otp-access-token');
+      expect(stored?.user.corporateVerified).toBe(true);
+    });
+
+    test('parseApiError maps the flat OTP error envelope including attempts left', () => {
+      const parsed = parseApiError({
+        response: {
+          status: 400,
+          data: { error: 'INVALID_OTP', message: 'The code provided is incorrect', attemptsRemaining: 3 },
+        },
+      });
+      expect(parsed.code).toBe('INVALID_OTP');
+      expect(parsed.message).toBe('The code provided is incorrect');
+      expect(parsed.details.attemptsRemaining).toBe(3);
+      expect(parsed.status).toBe(400);
+    });
+
+    test('parseApiError still maps the standard nested envelope', () => {
+      const parsed = parseApiError({
+        response: {
+          status: 403,
+          data: {
+            error: {
+              code: 'UNVERIFIED_CORPORATE_EMAIL',
+              message: 'Account requires corporate email OTP verification',
+              details: {},
+            },
+          },
+        },
+      });
+      expect(parsed.code).toBe('UNVERIFIED_CORPORATE_EMAIL');
+      expect(parsed.status).toBe(403);
+    });
+  });
 });
