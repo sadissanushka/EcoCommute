@@ -246,29 +246,97 @@ describe('Module 2 - Authentication Service Tests (Interim Step 1.5)', () => {
       jest.restoreAllMocks();
     });
 
-    test('POST /auth/register rejects mismatched company email domain with 403', async () => {
+    // TEMPORARY (demo): registration accepts any valid email domain.
+    const newUserRow = (email: string, companyId: number | null) => ({
+      id: 50,
+      company_id: companyId,
+      email,
+      full_name: 'Demo User',
+      role: 'employee',
+      corporate_verified: false,
+      created_at: new Date().toISOString(),
+    });
+
+    test('POST /auth/register accepts a personal email domain (gmail.com) without a company', async () => {
       const mockClient = {
         query: jest.fn()
           .mockResolvedValueOnce({ rows: [] }) // BEGIN
           .mockResolvedValueOnce({ rows: [] }) // email exists check
-          .mockResolvedValueOnce({
-            rows: [{ id: 1, name: 'Sysco LABS', email_domains: ['syscolabs.com'] }],
-          }) // company lookup
-          .mockResolvedValueOnce({ rows: [] }), // ROLLBACK
+          .mockResolvedValueOnce({ rows: [] }) // no company owns gmail.com
+          .mockResolvedValueOnce({ rows: [newUserRow('someone@gmail.com', null)] }) // INSERT user
+          .mockResolvedValueOnce({ rows: [] }) // INSERT credentials
+          .mockResolvedValueOnce({ rows: [] }) // INSERT refresh token
+          .mockResolvedValueOnce({ rows: [] }), // COMMIT
         release: jest.fn(),
       };
-      jest.spyOn(pool, 'connect').mockResolvedValueOnce(mockClient as any);
+      jest.spyOn(pool as any, 'connect').mockResolvedValueOnce(mockClient as any);
 
       const res = await request(app).post('/auth/register').send({
-        email: 'outsider@gmail.com',
+        email: 'someone@gmail.com',
         password: 'Password123!',
-        fullName: 'Outside User',
+        fullName: 'Demo User',
+      });
+
+      expect(res.status).toBe(201);
+      expect(res.body.user.email).toBe('someone@gmail.com');
+      expect(res.body.user.companyId).toBeNull();
+      expect(res.body.user.corporateVerified).toBe(false);
+      const insertCall = mockClient.query.mock.calls.find(([sql]: [string]) =>
+        String(sql).includes('INSERT INTO core.users')
+      );
+      expect(insertCall[1][0]).toBeNull(); // company_id
+      expect(mockClient.release).toHaveBeenCalled();
+    });
+
+    test('POST /auth/register accepts an email whose domain differs from the selected company', async () => {
+      const mockClient = {
+        query: jest.fn()
+          .mockResolvedValueOnce({ rows: [] }) // BEGIN
+          .mockResolvedValueOnce({ rows: [] }) // email exists check
+          .mockResolvedValueOnce({ rows: [{ id: 1 }] }) // selected company exists
+          .mockResolvedValueOnce({ rows: [newUserRow('someone@gmail.com', 1)] }) // INSERT user
+          .mockResolvedValueOnce({ rows: [] }) // INSERT credentials
+          .mockResolvedValueOnce({ rows: [] }) // INSERT refresh token
+          .mockResolvedValueOnce({ rows: [] }), // COMMIT
+        release: jest.fn(),
+      };
+      jest.spyOn(pool as any, 'connect').mockResolvedValueOnce(mockClient as any);
+
+      const res = await request(app).post('/auth/register').send({
+        email: 'someone@gmail.com',
+        password: 'Password123!',
+        fullName: 'Demo User',
         companyId: 1,
       });
 
-      expect(res.status).toBe(403);
-      expect(res.body.error.code).toBe('CORPORATE_DOMAIN_MISMATCH');
-      expect(mockClient.release).toHaveBeenCalled();
+      expect(res.status).toBe(201);
+      expect(res.body.user.companyId).toBe(1);
+    });
+
+    test('POST /auth/register still rejects a company that does not exist with 400', async () => {
+      const mockClient = {
+        query: jest.fn()
+          .mockResolvedValueOnce({ rows: [] }) // BEGIN
+          .mockResolvedValueOnce({ rows: [] }) // email exists check
+          .mockResolvedValueOnce({ rows: [] }) // selected company missing
+          .mockResolvedValueOnce({ rows: [] }), // ROLLBACK
+        release: jest.fn(),
+      };
+      jest.spyOn(pool as any, 'connect').mockResolvedValueOnce(mockClient as any);
+
+      const res = await request(app).post('/auth/register').send({
+        email: 'someone@gmail.com',
+        password: 'Password123!',
+        fullName: 'Demo User',
+        companyId: 999,
+      });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('INVALID_COMPANY');
+      expect(mockClient.query).not.toHaveBeenCalledWith(
+        expect.stringContaining('INSERT INTO core.users'),
+        expect.anything()
+      );
     });
 
     test('POST /auth/refresh revokes all tokens when a revoked token is reused', async () => {
@@ -297,7 +365,7 @@ describe('Module 2 - Authentication Service Tests (Interim Step 1.5)', () => {
           .mockResolvedValueOnce({ rows: [] }), // COMMIT
         release: jest.fn(),
       };
-      jest.spyOn(pool, 'connect').mockResolvedValueOnce(mockClient as any);
+      jest.spyOn(pool as any, 'connect').mockResolvedValueOnce(mockClient as any);
 
       const res = await request(app).post('/auth/refresh').send({ refreshToken });
       expect(res.status).toBe(401);
@@ -316,7 +384,7 @@ describe('Module 2 - Authentication Service Tests (Interim Step 1.5)', () => {
         verified: true,
       });
 
-      const querySpy = jest.spyOn(pool, 'query')
+      const querySpy = jest.spyOn(pool as any, 'query')
         .mockResolvedValueOnce({ rows: [] } as any)
         .mockResolvedValueOnce({
           rows: [{ id: 5, email: 'emp1@syscolabs.com', full_name: 'Emp One', phone: null }],
