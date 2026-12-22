@@ -10,10 +10,10 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **Module 1** | **Ride Matching & Custom Navigation Engine** (Dijkstra, A\*, Bidirectional A\*, NN + 2-opt, Route-Overlap Matcher, Self-Hosted Tiles) | Thisera W.S.S.A. (`244208R`) | `services/routing-engine`, `infra/tiles` | `3000` |
 | **Module 2** | **Fleet & Shuttle Booking + Auth & API Gateway** (JWT/RBAC, `FOR UPDATE` seat locks, Idempotency, Hidden Bookings) | Chamara W.P.R. (`234250D`) | `services/auth`, `services/booking`, `services/gateway`, `apps/shuttle-admin` | `3001`, `3002`, `8080` |
-| **Module 3** | **Wallet & Carbon Accounting** (Double-entry append-only LKR-cents ledger, DEFRA 2024 GHG, Marginal Detour Fair-Split, DB Migrations) | Zainy T.N.S. (`244236B`) | `services/wallet`, `infra/migrations`, `apps/mobile` | `8083` (`3003` local) |
+| **Module 3** | **Wallet & Carbon Accounting** (Double-entry append-only LKR-cents ledger, DEFRA 2024 GHG, Marginal Detour Fair-Split, DB Migrations) | Zainy T.N.S. (`244236B`) | `services/wallet`, `infra/migrations` | `8083` (`3003` local) |
 | **Module 4** | **Safety Layer & Real-Time Telematics** (WebSocket GPS rooms, Haversine route-deviation ladder, Manual/Auto SOS, Corporate OTP, Nginx TLS) | Amaraweera M.T.P. (`244015X`) | `services/safety`, `infra/nginx` | `4400` |
 | **Module 5** | **Admin & Government Dashboards + Privacy Engine** (ETL, Materialized Views, $k$-Anonymity, Laplace $\varepsilon$-DP, Privacy Budget Ledger) | Kulapputhanthri A.J. (`244108K`) | `services/analytics`, `apps/dashboards` | `8085`, `3005` |
-| **Web Client** | **Unified Commuter Web Portal** (Map Studio, Ride Matching, Shuttle Booking, My Bookings, Wallet, Live Tracking, SOS) | Shared (`apps/commuter-mobile-app`) | `apps/commuter-mobile-app` | `5173` |
+| **Commuter & Mobile App** | **Unified Commuter Web & Native Android/iOS App** (React + Vite + Capacitor — Seat Selection, Ride Matching, QR Boarding, Driver HUD Nav, Wallet, Live Tracking, SOS) | Shared (`apps/commuter-mobile-app`) | `apps/commuter-mobile-app` | `5173` / APK |
 
 ---
 
@@ -82,10 +82,15 @@ cd services/routing-engine
 npm install
 npm run dev
 
-# Commuter Web (:5173)
+# Unified Commuter & Mobile App — Web Dev (:5173)
 cd apps/commuter-mobile-app
 npm install
 npm run dev
+
+# Unified Commuter & Mobile App — Android APK (Capacitor)
+cd apps/commuter-mobile-app
+npm run cap:sync
+cd android && ./gradlew assembleDebug
 ```
 
 ---

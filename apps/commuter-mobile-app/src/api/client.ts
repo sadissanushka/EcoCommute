@@ -1,8 +1,40 @@
+import { Capacitor } from '@capacitor/core';
 import { User, AuthTokens, ShuttleTrip, BookingConfirmation, MyBooking, WalletBalance, Transaction, LiveVehicleTelemetry, WaitlistEntry, SeatHold, ManifestPassenger } from '../types';
 
-const API_BASE =
-  ((import.meta as any)?.env?.VITE_API_BASE as string | undefined)?.replace(/\/+$/, '') ||
-  'http://localhost:18080';
+function resolveApiBase(): string {
+  const configured = ((import.meta as any)?.env?.VITE_API_BASE as string | undefined)?.replace(/\/+$/, '');
+  if (configured) return configured;
+  if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
+    return 'http://10.0.2.2:18080';
+  }
+  return 'http://localhost:18080';
+}
+
+export const API_BASE = resolveApiBase();
+
+export function getSafetyWsUrl(ticket?: string | null): string {
+  const envWsBase = ((import.meta as any)?.env?.VITE_WS_BASE as string | undefined)?.replace(/\/+$/, '');
+  let base: string;
+  if (envWsBase) {
+    base = envWsBase.endsWith('/ws') ? envWsBase : `${envWsBase}/ws`;
+  } else if (Capacitor.isNativePlatform()) {
+    const apiUrl = new URL(API_BASE);
+    const wsProto = apiUrl.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsHost =
+      apiUrl.port === '18080' || apiUrl.port === '8080'
+        ? `${apiUrl.hostname}:14400`
+        : apiUrl.host;
+    base = `${wsProto}//${wsHost}/ws`;
+  } else {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsHost =
+      window.location.port === '5173'
+        ? `${window.location.hostname || 'localhost'}:14400`
+        : window.location.host;
+    base = `${protocol}//${wsHost}/ws`;
+  }
+  return ticket ? `${base}?ticket=${encodeURIComponent(ticket)}` : base;
+}
 
 let inFlightRefresh: Promise<string | null> | null = null;
 

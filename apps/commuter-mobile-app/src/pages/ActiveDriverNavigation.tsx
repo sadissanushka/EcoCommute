@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { SharedRouteMap, MapCoordinate } from '../components/SharedRouteMap';
-import { bookingApi, safetyApi, getAccessToken } from '../api/client';
+import { bookingApi, safetyApi, getAccessToken, getSafetyWsUrl } from '../api/client';
 import { ShuttleTrip } from '../types';
 
 interface ActiveDriverNavigationProps {
@@ -73,20 +73,12 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
     let cancelled = false;
     let ws: WebSocket | null = null;
     wsJoinedRef.current = false;
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsHost =
-      window.location.port === '5173'
-        ? `${window.location.hostname || 'localhost'}:14400`
-        : window.location.host;
 
     async function connectTelemetry() {
       const ticket = await safetyApi.getSafetyTicket().catch(() => null);
       if (cancelled) return;
       const token = getAccessToken();
-      let wsUrl = `${protocol}//${wsHost}/ws`;
-      if (ticket) {
-        wsUrl = `${wsUrl}?ticket=${encodeURIComponent(ticket)}`;
-      }
+      const wsUrl = getSafetyWsUrl(ticket);
       if (!ticket && !token) return;
 
       ws = new WebSocket(wsUrl, !ticket && token ? [`bearer.${token}`] : undefined);
