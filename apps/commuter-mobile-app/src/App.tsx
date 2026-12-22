@@ -1,5 +1,8 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { App as CapacitorApp } from '@capacitor/app';
+import { StatusBar, Style } from '@capacitor/status-bar';
 
 import { Home } from './pages/Home';
 import { SeatSelection } from './pages/SeatSelection';
@@ -157,6 +160,40 @@ export const App: React.FC = () => {
   }, [handleLogout]);
 
   // Keep viewMode synced with URL hash for deep links & browser back/forward
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+
+    StatusBar.setOverlaysWebView({ overlay: false }).catch(() => {});
+    StatusBar.setStyle({ style: Style.Light }).catch(() => {});
+
+    let listenerHandle: { remove: () => Promise<void> } | null = null;
+    let cancelled = false;
+
+    CapacitorApp.addListener('backButton', ({ canGoBack }) => {
+      const hash = window.location.hash;
+      if (hash === '#/home' || hash === '#/login' || hash === '#/verify-email') {
+        CapacitorApp.exitApp();
+        return;
+      }
+      if (canGoBack) {
+        window.history.back();
+      } else {
+        setViewMode('home');
+      }
+    }).then((handle) => {
+      if (cancelled) {
+        handle.remove().catch(() => {});
+      } else {
+        listenerHandle = handle;
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      listenerHandle?.remove().catch(() => {});
+    };
+  }, []);
+
   useEffect(() => {
     const onHashChange = () => {
       const parsed = parseHashRoute(Boolean(getCachedUser()));

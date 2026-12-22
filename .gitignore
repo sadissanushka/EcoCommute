@@ -48,6 +48,7 @@ local.properties
 *.class
 *.hprof
 android/app/src/main/assets/index.android.bundle*
+apps/commuter-mobile-app/android/app/src/main/assets/public/
 
 # Next.js & Python
 .next/
