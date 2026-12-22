@@ -34,6 +34,19 @@
   .pt-safe {
     padding-top: env(safe-area-inset-top, 0px);
   }
+
+  .font-tabular {
+    font-variant-numeric: tabular-nums;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #0d631b;
+    outline-offset: 2px;
+  }
 }
 
 ::-webkit-scrollbar {
