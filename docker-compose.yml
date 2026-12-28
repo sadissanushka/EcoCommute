@@ -252,13 +252,15 @@ services:
   dashboards:
     build:
       context: ./apps/dashboards
+      args:
+        NEXT_PUBLIC_ANALYTICS_API_URL: ${NEXT_PUBLIC_ANALYTICS_API_URL:-}
+        NEXT_PUBLIC_SAFETY_WS_URL: ${NEXT_PUBLIC_SAFETY_WS_URL:-}
       dockerfile: Dockerfile
     container_name: shuttle_dashboards
     restart: unless-stopped
     environment:
       PORT: 3005
       GATEWAY_URL: http://gateway:8080
-      NEXT_PUBLIC_ANALYTICS_API_URL: http://localhost:18080
       NODE_ENV: ${NODE_ENV:-production}
     ports:
       - "127.0.0.1:3005:3005"
@@ -266,10 +268,15 @@ services:
   commuter-web:
     build:
       context: ./apps/commuter-mobile-app
+      args:
+        VITE_API_BASE: ${VITE_API_BASE:-}
+        VITE_SAFETY_WS_URL: ${VITE_SAFETY_WS_URL:-}
       dockerfile: Dockerfile
     container_name: shuttle_commuter_web
     restart: unless-stopped
     depends_on:
+      safety-service:
+        condition: service_started
       gateway:
         condition: service_started
     ports:

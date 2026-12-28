@@ -117,10 +117,10 @@ export default function OperationsOverviewPage() {
               Operations Overview
             </h1>
             {activeSosCount !== null && activeSosCount > 0 && (
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-100 dark:bg-red-950/50 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900 text-xs font-semibold">
+              <Link href="/admin/safety" className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-100 dark:bg-red-950/50 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900 text-xs font-semibold">
                 <AlertTriangle className="w-3.5 h-3.5" />
                 <span>{activeSosCount} Active SOS Alert{activeSosCount > 1 ? 's' : ''}</span>
-              </span>
+              </Link>
             )}
           </div>
           <p className="text-sm text-on-surface-variant dark:text-[#a6b2a3] mt-1">

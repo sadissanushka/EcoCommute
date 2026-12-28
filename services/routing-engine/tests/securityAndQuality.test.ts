@@ -1,3 +1,4 @@
+import { pool } from '../src/graph/db.js';
 import express from 'express';
 import request from 'supertest';
 import { RoadGraph } from '../src/graph/graph.js';
@@ -26,7 +27,7 @@ describe('Phase 4 Security & Synthetic Commuter Quality Suite', () => {
     const graph = new RoadGraph();
     seedColomboNetworkIntoGraph(graph);
     const app = createServer(graph);
-    const token = signTestJwt({ userId: 42, email: 'emp42@syscolabs.com' });
+    const token = signTestJwt({ userId: 5, email: 'emp1@syscolabs.com' });
 
     const exactHome = { lat: 6.899412, lng: 79.922911 };
     await request(app)
@@ -40,7 +41,7 @@ describe('Phase 4 Security & Synthetic Commuter Quality Suite', () => {
 
     const listRes = await request(app).get('/rides').set('Authorization', `Bearer ${token}`);
     expect(listRes.status).toBe(200);
-    const created = listRes.body.requests.find((r: any) => r.userId === '42');
+    const created = listRes.body.requests.find((r: any) => r.userId === '5');
     expect(created).toBeDefined();
     expect(created.origin).not.toEqual(exactHome);
   });
@@ -127,3 +128,5 @@ describe('Phase 4 Security & Synthetic Commuter Quality Suite', () => {
   });
 });
 
+
+afterAll(async () => { await pool.end(); });

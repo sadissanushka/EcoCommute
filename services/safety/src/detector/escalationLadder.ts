@@ -3,12 +3,14 @@
  * Module 4: Safety Layer (Amaraweera MTP - 244015X)
  * 
  * Manages per-trip real-time deviation escalation and hysteresis de-escalation:
- * NORMAL -> WARNING (3 consecutive mild) -> ADMIN_ALERT (6 consecutive / >400m) -> AUTO_SOS (3 consecutive severe)
+ * NORMAL -> WARNING (3 consecutive mild) -> ADMIN_ALERT (6 mild or 4 mild with current distance >=400m) -> AUTO_SOS (3 consecutive severe)
  */
 
 export type DetectorState = 'NORMAL' | 'WARNING' | 'ADMIN_ALERT' | 'AUTO_SOS';
 
 export interface DetectorConfig {
+  acceleratedCount: number;
+  acceleratedMeters: number;
   mildThresholdMeters: number;       // default 250m
   severeThresholdMeters: number;     // default 1000m
   warningConsecutiveCount: number;   // default 3
@@ -19,6 +21,8 @@ export interface DetectorConfig {
 }
 
 export const DEFAULT_DETECTOR_CONFIG: DetectorConfig = {
+  acceleratedCount: 4,
+  acceleratedMeters: 400,
   mildThresholdMeters: 250,
   severeThresholdMeters: 1000,
   warningConsecutiveCount: 3,
@@ -126,7 +130,7 @@ export class TripDetectorStateMachine {
     // ADMIN_ALERT check (6 consecutive mild OR 3 consecutive severe)
     else if (
       this.consecutiveMildCount >= this.config.adminAlertConsecutiveCount ||
-      (this.consecutiveMildCount >= 4 && distanceMeters >= 400.0)
+      (this.consecutiveMildCount >= this.config.acceleratedCount && distanceMeters >= this.config.acceleratedMeters)
     ) {
       if (this.currentState !== 'AUTO_SOS') {
         nextState = 'ADMIN_ALERT';

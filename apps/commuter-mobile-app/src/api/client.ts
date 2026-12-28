@@ -1,8 +1,9 @@
+/// <reference types="vite/client" />
 import { User, AuthTokens, ShuttleTrip, BookingConfirmation, MyBooking, WalletBalance, Transaction, LiveVehicleTelemetry, WaitlistEntry, SeatHold, ManifestPassenger } from '../types';
 
 const API_BASE =
-  ((import.meta as any)?.env?.VITE_API_BASE as string | undefined)?.replace(/\/+$/, '') ||
-  'http://localhost:18080';
+  (import.meta.env.VITE_API_BASE as string | undefined)?.replace(/\/+$/, '') ||
+  (window.location.port === '5173' ? window.location.protocol + '//' + window.location.hostname + ':18080' : '');
 
 let inFlightRefresh: Promise<string | null> | null = null;
 
@@ -375,6 +376,14 @@ export const authApi = {
 
 // 2. Safety & Corporate OTP API
 export const safetyApi = {
+  async shuttleTrip(id: number): Promise<number> {
+    const result = await request<{ tripId: number }>(`/safety/shuttles/${id}`, { method: 'POST' });
+    return result.tripId;
+  },
+  preferences(womenOnly?: boolean) {
+    return request<{ womenOnly: boolean; eligible: boolean }>('/safety/preferences',
+      womenOnly === undefined ? {} : { method: 'PUT', body: JSON.stringify({ womenOnly }) });
+  },
   async requestOtp(email: string): Promise<{ status: string; message: string; alreadyVerified?: boolean }> {
     return await request<any>('/otp/request', {
       method: 'POST',
@@ -401,6 +410,16 @@ export const safetyApi = {
     });
   },
 
+  async socketUrl(): Promise<string> {
+    const ticket = await safetyApi.getSafetyTicket();
+    const url = new URL('/ws', window.location.href);
+    url.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    if (window.location.port === '5173') url.port = '14400';
+    const endpoint = new URL(import.meta.env.VITE_SAFETY_WS_URL || url.href);
+    endpoint.searchParams.set('ticket', ticket);
+    return endpoint.href;
+  },
+
   async getSafetyTicket(): Promise<string> {
     const res = await request<any>('/safety/ticket', { method: 'POST' });
     return res.ticket;
@@ -409,7 +428,7 @@ export const safetyApi = {
   async getCorridor(tripId: number): Promise<{ lat: number; lng: number }[]> {
     try {
       // Proxied through Nginx or gateway to safety service
-      const res = await request<any>(`/safety/corridor/${tripId}`);
+      const res = await request<any>(`/safety/corridor/${await safetyApi.shuttleTrip(tripId)}`);
       if (Array.isArray(res.coordinates) && res.coordinates.length > 0) {
         return res.coordinates;
       }
@@ -833,7 +852,6 @@ export interface RideMatchItem {
 export const routingApi = {
   async publishRide(payload: {
     type: 'offer' | 'request';
-    userId: string;
     userName?: string;
     origin: { lat: number; lng: number };
     destination: { lat: number; lng: number };
@@ -849,16 +867,11 @@ export const routingApi = {
   },
 
   async getMatches(rideId?: string): Promise<RideMatchItem[]> {
-    try {
-      const qs = rideId ? `?rideId=${encodeURIComponent(rideId)}` : '';
-      const res = await request<any>(`/matches${qs}`);
-      return res.matches || [];
-    } catch {
-      return [];
-    }
+    const qs = rideId ? `?rideId=${encodeURIComponent(rideId)}` : '';
+    return (await request<{ matches: RideMatchItem[] }>(`/matches${qs}`)).matches;
   },
 
-  async confirmMatch(offerId: string, requestId: string, tripId: number = 1) {
+  async confirmMatch(offerId: string, requestId: string, tripId?: number) {
     return await request<any>('/matches/confirm', {
       method: 'POST',
       body: JSON.stringify({ offerId, requestId, tripId }),

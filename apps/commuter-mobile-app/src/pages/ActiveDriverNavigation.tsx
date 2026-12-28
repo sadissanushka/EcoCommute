@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { SharedRouteMap, MapCoordinate } from '../components/SharedRouteMap';
-import { bookingApi, safetyApi, getAccessToken } from '../api/client';
+import { bookingApi, safetyApi } from '../api/client';
 import { ShuttleTrip } from '../types';
 
 interface ActiveDriverNavigationProps {
@@ -18,6 +18,8 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
   const [speed, setSpeed] = useState<number>(0);
   const [routePolyline, setRoutePolyline] = useState<MapCoordinate[]>([]);
   const [currentPos, setCurrentPos] = useState<{ lat: number; lng: number } | null>(null);
+  const [alert, setAlert] = useState('');
+  const safetyId = useRef<number>();
   const [geoNotice, setGeoNotice] = useState<string | null>(null);
   const [wsActive, setWsActive] = useState<boolean>(false);
   const wsRef = useRef<WebSocket | null>(null);
@@ -28,6 +30,7 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
     speed: number;
     heading: number;
     accuracy: number;
+    recordedAt: string;
   } | null>(null);
 
   const publishLatestLocation = () => {
@@ -40,13 +43,13 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
       JSON.stringify({
         v: 1,
         type: 'location',
-        tripId,
+        tripId: safetyId.current,
         lat: geo.lat,
         lng: geo.lng,
         speed: geo.speed,
         heading: geo.heading,
         accuracy: geo.accuracy,
-        recordedAt: new Date().toISOString(),
+        recordedAt: geo.recordedAt,
       })
     );
   };
@@ -73,32 +76,36 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
     let cancelled = false;
     let ws: WebSocket | null = null;
     wsJoinedRef.current = false;
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsHost =
-      window.location.port === '5173'
-        ? `${window.location.hostname || 'localhost'}:14400`
-        : window.location.host;
-
+    latestGeoRef.current = null;
+    setAlert('');
+    setRoutePolyline([]);
     async function connectTelemetry() {
-      const ticket = await safetyApi.getSafetyTicket().catch(() => null);
+      const resolved = await safetyApi.shuttleTrip(tripId!);
       if (cancelled) return;
-      const token = getAccessToken();
-      let wsUrl = `${protocol}//${wsHost}/ws`;
-      if (ticket) {
-        wsUrl = `${wsUrl}?ticket=${encodeURIComponent(ticket)}`;
-      }
-      if (!ticket && !token) return;
-
-      ws = new WebSocket(wsUrl, !ticket && token ? [`bearer.${token}`] : undefined);
+      safetyId.current = resolved;
+      const url = await safetyApi.socketUrl();
+      if (cancelled) return;
+      ws = new WebSocket(url);
       wsRef.current = ws;
       ws.onopen = () => {
-        setWsActive(true);
-        ws?.send(JSON.stringify({ v: 1, type: 'join', tripId }));
+        ws?.send(JSON.stringify({ v: 1, type: 'join', tripId: resolved }));
       };
       ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data);
+          if (msg.type === 'deviation')
+            setAlert(
+              msg.level === 'normal'
+                ? ''
+                : msg.level.replace('_', ' ').toUpperCase() +
+                    ' · ' +
+                    Math.round(msg.distanceM) +
+                    ' m off route'
+            );
+          if (msg.type === 'error') setAlert('Telemetry update failed');
+          if (cancelled) return;
           if (msg.type === 'joined') {
+            setWsActive(true);
             wsJoinedRef.current = true;
             publishLatestLocation();
           }
@@ -132,9 +139,7 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
         (pos) => {
           setGeoNotice(null);
           const spdKmh =
-            pos.coords.speed !== null && pos.coords.speed >= 0
-              ? Math.round(pos.coords.speed * 3.6)
-              : 0;
+            pos.coords.speed !== null && pos.coords.speed >= 0 ? Math.round(pos.coords.speed * 3.6) : 0;
           setSpeed(spdKmh);
           const nextPos = { lat: pos.coords.latitude, lng: pos.coords.longitude };
           setCurrentPos(nextPos);
@@ -143,7 +148,8 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
             lng: pos.coords.longitude,
             speed: pos.coords.speed ?? 0,
             heading: pos.coords.heading ?? 0,
-            accuracy: pos.coords.accuracy ?? 10,
+            accuracy: pos.coords.accuracy,
+            recordedAt: new Date(pos.timestamp).toISOString(),
           };
           publishLatestLocation();
         },
@@ -199,7 +205,7 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
                 {trip ? `${trip.originName} → ${trip.destinationName}` : 'Follow designated PostGIS corridor'}
               </p>
               <p className="text-[10px] text-green-100 truncate">
-                {geoNotice || (wsActive ? 'Telemetry Streaming Live' : 'Connecting Telemetry...')}
+                {alert || geoNotice || (wsActive ? 'Telemetry Streaming Live' : 'Connecting Telemetry...')}
               </p>
             </div>
           </div>

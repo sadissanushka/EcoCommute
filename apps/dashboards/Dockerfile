@@ -9,6 +9,8 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN mkdir -p public
 ENV NEXT_TELEMETRY_DISABLED=1
+ARG NEXT_PUBLIC_ANALYTICS_API_URL
+ARG NEXT_PUBLIC_SAFETY_WS_URL
 RUN npm run build
 
 FROM node:20-alpine AS runner

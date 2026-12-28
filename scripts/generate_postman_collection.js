@@ -173,16 +173,14 @@ const collection = {
         },
         {
           name: "POST /rides (Publish Ride Offer)",
-          event: [{ listen: "test", script: { exec: ["pm.test('Status is 201', () => pm.response.to.have.status(201));"], type: "text/javascript" } }],
+          event: [{ listen: "test", script: { exec: ["pm.environment.set('offerId',pm.response.json().data.id);","pm.test('Status is 201', () => pm.response.to.have.status(201));"], type: "text/javascript" } }],
           request: {
             method: "POST",
-            header: [{ key: "Content-Type", value: "application/json" }],
+            header: [{key:"Authorization",value:"Bearer {{adminToken}}"}, { key: "Content-Type", value: "application/json" }],
             body: {
               mode: "raw",
               raw: JSON.stringify({
                 type: "offer",
-                userId: "driver-101",
-                userName: "Nimal Perera",
                 origin: { lat: 6.9344, lng: 79.8428 },
                 destination: { lat: 6.7969, lng: 79.9018 },
                 seats: 3,
@@ -194,16 +192,14 @@ const collection = {
         },
         {
           name: "POST /rides (Publish Ride Request)",
-          event: [{ listen: "test", script: { exec: ["pm.test('Status is 201', () => pm.response.to.have.status(201));"], type: "text/javascript" } }],
+          event: [{ listen: "test", script: { exec: ["pm.environment.set('requestId',pm.response.json().data.id);","pm.test('Status is 201', () => pm.response.to.have.status(201));"], type: "text/javascript" } }],
           request: {
             method: "POST",
-            header: [{ key: "Content-Type", value: "application/json" }],
+            header: [{key:"Authorization",value:"Bearer {{employeeToken}}"}, { key: "Content-Type", value: "application/json" }],
             body: {
               mode: "raw",
               raw: JSON.stringify({
                 type: "request",
-                userId: "rider-202",
-                userName: "Sunil Silva",
                 origin: { lat: 6.9271, lng: 79.8612 },
                 destination: { lat: 6.8000, lng: 79.9000 },
                 seats: 1,
@@ -216,12 +212,12 @@ const collection = {
         {
           name: "GET /rides (List Active)",
           event: [{ listen: "test", script: { exec: ["pm.test('Status is 200', () => pm.response.to.have.status(200));"], type: "text/javascript" } }],
-          request: { method: "GET", header: [], url: { raw: "{{baseUrl}}/rides", host: ["{{baseUrl}}"], path: ["rides"] } }
+          request: { method: "GET", header: [{key:"Authorization",value:"Bearer {{employeeToken}}"}], url: { raw: "{{baseUrl}}/rides", host: ["{{baseUrl}}"], path: ["rides"] } }
         },
         {
           name: "GET /matches (Ranked Candidate Matches)",
           event: [{ listen: "test", script: { exec: ["pm.test('Status is 200', () => pm.response.to.have.status(200));"], type: "text/javascript" } }],
-          request: { method: "GET", header: [], url: { raw: "{{baseUrl}}/matches", host: ["{{baseUrl}}"], path: ["matches"] } }
+          request: { method: "GET", header: [{key:"Authorization",value:"Bearer {{employeeToken}}"}], url: { raw: "{{baseUrl}}/matches", host: ["{{baseUrl}}"], path: ["matches"] } }
         },
         {
           name: "POST /multi-stop/order (2-opt Pickup Tour)",
@@ -1021,6 +1017,34 @@ const collection = {
     }
   ]
 };
+
+// Use only a disposable gateway with test-mode mail for drills.
+const safetyChecks = [
+  ['GET', 'safety/preferences'],
+  ['PUT', 'safety/preferences', { womenOnly: false }],
+  ['POST', 'safety/shuttles/1'],
+  ['GET', 'safety/latest/1'],
+  ['GET', 'safety/corridor/1'],
+  ['GET', 'safety/anomalies/1'],
+  ['GET', 'safety/anomalies', null, 'adminToken'],
+  ['GET', 'safety/admin/incidents', null, 'adminToken'],
+  ['GET', 'sos/active', null, 'adminToken'],
+  ['POST', 'rides', {type:'request',origin:{lat:6.898,lng:79.921},destination:{lat:6.9344,lng:79.8428},womenOnly:false}],
+  ['GET', 'matches'],
+  ['POST', 'matches/confirm', {offerId:'{{offerId}}',requestId:'{{requestId}}'}],
+];
+collection.item.find(group => group.name.startsWith('Module 4')).item.push(
+  ...safetyChecks.map(([method, route, body, token = 'employeeToken']) => ({
+    name: method + ' /' + route,
+    request: {
+      method,
+      header: [{ key: 'Authorization', value: 'Bearer {{' + token + '}}' },
+        { key: 'Content-Type', value: 'application/json' }],
+      ...(body ? {body:{mode:'raw',raw:JSON.stringify(body,null,2)}} : {}),
+      url: {raw:'{{baseUrl}}/'+route,host:['{{baseUrl}}'],path:route.split('/')},
+    },
+  }))
+);
 
 const outputPath = path.resolve(__dirname, '../postman/EcoCommute_Endpoint_Verification.postman_collection.json');
 fs.writeFileSync(outputPath, JSON.stringify(collection, null, 2), 'utf-8');

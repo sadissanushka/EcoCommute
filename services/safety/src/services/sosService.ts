@@ -1,3 +1,5 @@
+import { PoolClient } from 'pg';
+import { transaction } from '../db/transaction';
 import { pool } from '../db/pool';
 import { roomManager } from '../websocket/rooms';
 import { mailerService } from './mailer';
@@ -24,323 +26,108 @@ export interface SosActor {
   companyId?: number | null;
 }
 
-// In-memory fallback for offline test environments
-export const inMemorySosEvents: SosEvent[] = [];
+type Report = Pick<SosEvent, 'userId' | 'tripId' | 'companyId' | 'lat' | 'lng' | 'trigger' | 'note'>;
+const columns = `id::float8, trip_id::float8 AS "tripId", user_id::float8 AS "userId",
+ company_id::float8 AS "companyId", trigger, status, ST_Y(geom) lat, ST_X(geom) lng,
+ created_at AS "createdAt", resolved_at AS "resolvedAt", resolved_by::float8 AS "resolvedBy",
+ coalesce(resolution_note,note) note`;
 
 export class SosService {
-  public async triggerSos(params: {
-    tripId?: number | null;
-    userId: number;
-    trigger: SosTrigger;
-    lat?: number;
-    lng?: number;
-    companyId?: number | null;
-    note?: string;
-  }): Promise<SosEvent> {
-    const { tripId, userId, trigger, lat, lng, companyId, note } = params;
-    const hasCoords =
-      lat !== undefined && lng !== undefined && Number.isFinite(lat) && Number.isFinite(lng);
+  // Serialize on the reporting user for manual reports and the trip for automatic ones.
+  // This also works on upgrades where historical duplicate rows already exist.
+  async record(client: PoolClient, report: Report) {
+    const { tripId, userId, companyId, trigger, lng, lat, note } = report;
+    const automatic = trigger === 'auto_anomaly';
+    await client.query('SELECT pg_advisory_xact_lock($1::bigint)', [automatic ? -Number(tripId) : userId]);
+    const existing = await client.query<SosEvent>(
+      `SELECT ${columns} FROM safety.sos_events
+      WHERE trip_id IS NOT DISTINCT FROM $1::bigint AND trigger=$2
+      AND ($2='auto_anomaly' OR user_id=$3) AND status IN ('open','acknowledged')
+      AND company_id IS NOT DISTINCT FROM $4::bigint ORDER BY id DESC LIMIT 1 FOR UPDATE`,
+      [tripId, trigger, userId, companyId]
+    );
+    if (existing.rows.length) return { event: existing.rows[0], created: false };
+    const result = await client.query<SosEvent>(
+      `INSERT INTO safety.sos_events
+      (trip_id,user_id,company_id,trigger,geom,note) VALUES ($1,$2,$3,$4,
+      ST_SetSRID(ST_MakePoint($5::float8,$6::float8),4326),$7) RETURNING ${columns}`,
+      [tripId, userId, companyId, trigger, lng, lat, note || 'Manual emergency assistance request']
+    );
+    return { event: result.rows[0], created: true };
+  }
 
-    // 1. Check DB (or in-memory) for existing open event to maintain idempotency
-    try {
-      const existingDb = await pool.query(
-        `SELECT id, trip_id, user_id, trigger, status, created_at, note
-         FROM safety.sos_events
-         WHERE user_id = $1 AND status = 'open'
-           AND (($2::bigint IS NULL AND trip_id IS NULL) OR trip_id = $2::bigint)
-         ORDER BY created_at DESC LIMIT 1`,
-        [userId, tripId ?? null]
-      );
-      if (existingDb.rows.length > 0) {
-        const r = existingDb.rows[0];
-        return {
-          id: Number(r.id),
-          tripId: r.trip_id ? Number(r.trip_id) : null,
-          userId: Number(r.user_id),
-          companyId: companyId ?? null,
-          trigger: r.trigger,
-          lat,
-          lng,
-          status: r.status,
-          createdAt: r.created_at,
-          note: r.note,
-        };
-      }
-    } catch {
-      const existingMem = inMemorySosEvents.find(
-        (e) => (e.tripId ?? null) === (tripId ?? null) && e.userId === userId && e.status === 'open'
-      );
-      if (existingMem) {
-        return existingMem;
-      }
-    }
-
-    const defaultNote =
-      note ||
-      (trigger === 'manual'
-        ? 'Manual SOS triggered by passenger/driver'
-        : 'Automatic SOS triggered by severe deviation');
-
-    let event: SosEvent = {
-      id: Date.now(),
-      tripId: tripId ?? null,
-      userId,
-      companyId: companyId ?? null,
-      trigger,
-      lat,
-      lng,
-      status: 'open',
-      createdAt: new Date(),
-      note: defaultNote,
-    };
-
-    try {
-      const insertRes = await pool.query(
-        `INSERT INTO safety.sos_events (trip_id, user_id, trigger, geom, note)
-         VALUES (
-           $1,
-           $2,
-           $3,
-           CASE
-             WHEN $4::double precision IS NOT NULL AND $5::double precision IS NOT NULL
-             THEN ST_SetSRID(ST_MakePoint($4, $5), 4326)
-             ELSE NULL
-           END,
-           $6
-         )
-         RETURNING id, trip_id, user_id, trigger, status, created_at, note`,
-        [
-          tripId ?? null,
-          userId,
-          trigger,
-          hasCoords ? lng! : null,
-          hasCoords ? lat! : null,
-          defaultNote,
-        ]
-      );
-      if (insertRes.rows.length > 0) {
-        const row = insertRes.rows[0];
-        event = {
-          id: Number(row.id),
-          tripId: row.trip_id ? Number(row.trip_id) : null,
-          userId: Number(row.user_id),
-          companyId: companyId ?? null,
-          trigger: row.trigger,
-          lat,
-          lng,
-          status: row.status,
-          createdAt: row.created_at,
-          note: row.note,
-        };
-      }
-    } catch {
-      inMemorySosEvents.push(event);
-    }
-
-    // 2. Fan out via WebSocket to trip room
-    if (tripId) {
-      roomManager.broadcastToRoom(`trip:${tripId}`, {
-        v: 1,
-        type: 'sos',
-        eventId: event.id,
-        tripId,
-        userId,
-        trigger,
-        lat,
-        lng,
-        status: 'open',
-        timestamp: event.createdAt.toISOString(),
-      });
-    }
-
-    // 3. Fan out to company safety admins
-    if (companyId) {
-      roomManager.broadcastToRoom(`company-admins:${companyId}`, {
-        v: 1,
-        type: 'sos_admin_alert',
-        eventId: event.id,
-        tripId,
-        userId,
-        trigger,
-        lat,
-        lng,
-        status: 'open',
-        timestamp: event.createdAt.toISOString(),
-      });
-    }
-
-    // 4. Dispatch alert to emergency contacts
-    try {
-      const prefRes = await pool.query(
-        `SELECT emergency_contact_email, emergency_contact_name 
-         FROM safety.safety_preferences WHERE user_id = $1`,
-        [userId]
-      );
-      if (prefRes.rows.length > 0 && prefRes.rows[0].emergency_contact_email) {
-        await mailerService.sendMail({
-          to: prefRes.rows[0].emergency_contact_email,
-          subject: 'EMERGENCY: SOS Alert Triggered on EcoCommute',
-          text: `An emergency SOS alert was activated for your contact on trip #${tripId ?? 'N/A'}. Current coordinates: lat=${lat ?? 'N/A'}, lng=${lng ?? 'N/A'}. Safety coordinators have been notified.`,
-        });
-      }
-    } catch {
-      // Non-fatal if safety_preferences or SMTP unavailable
-    }
-
+  async triggerSos(report: Report) {
+    const { event, created } = await transaction((client) => this.record(client, report));
+    if (created) this.publish(event);
     return event;
   }
 
-  public async acknowledgeSos(eventId: number, actor: SosActor): Promise<SosEvent | 'FORBIDDEN' | null> {
-    if (actor.role !== 'admin') {
-      return 'FORBIDDEN';
-    }
-    try {
-      const lookup = await pool.query(
-        `SELECT se.id, u.company_id
-         FROM safety.sos_events se
-         JOIN core.users u ON u.id = se.user_id
-         WHERE se.id = $1`,
-        [eventId]
-      );
-      if (lookup.rows.length === 0) return null;
-      const targetCompanyId = lookup.rows[0].company_id ? Number(lookup.rows[0].company_id) : null;
-      if (actor.companyId && targetCompanyId && Number(actor.companyId) !== targetCompanyId) {
-        return 'FORBIDDEN';
-      }
-
-      const res = await pool.query(
-        `UPDATE safety.sos_events 
-         SET status = 'acknowledged' 
-         WHERE id = $1 
-         RETURNING id, trip_id, user_id, trigger, status, created_at, note`,
-        [eventId]
-      );
-      if (res.rows.length > 0) {
-        const row = res.rows[0];
-        return {
-          id: Number(row.id),
-          tripId: row.trip_id ? Number(row.trip_id) : null,
-          userId: Number(row.user_id),
-          companyId: targetCompanyId,
-          trigger: row.trigger,
-          status: row.status,
-          createdAt: row.created_at,
-          note: row.note,
-        };
-      }
-    } catch {
-      const mem = inMemorySosEvents.find((e) => e.id === eventId);
-      if (!mem) return null;
-      if (actor.companyId && mem.companyId && Number(actor.companyId) !== Number(mem.companyId)) {
-        return 'FORBIDDEN';
-      }
-      mem.status = 'acknowledged';
-      return mem;
-    }
-    return null;
-  }
-
-  public async resolveSos(
-    eventId: number,
-    actor: SosActor,
-    note: string
-  ): Promise<SosEvent | 'FORBIDDEN' | null> {
-    try {
-      const lookup = await pool.query(
-        `SELECT se.id, se.user_id, u.company_id
-         FROM safety.sos_events se
-         JOIN core.users u ON u.id = se.user_id
-         WHERE se.id = $1`,
-        [eventId]
-      );
-      if (lookup.rows.length === 0) return null;
-      const targetUserId = Number(lookup.rows[0].user_id);
-      const targetCompanyId = lookup.rows[0].company_id ? Number(lookup.rows[0].company_id) : null;
-
-      if (actor.role === 'admin') {
-        if (actor.companyId && targetCompanyId && Number(actor.companyId) !== targetCompanyId) {
-          return 'FORBIDDEN';
-        }
-      } else if (Number(actor.id) !== targetUserId) {
-        return 'FORBIDDEN';
-      }
-
-      const res = await pool.query(
-        `UPDATE safety.sos_events 
-         SET status = 'resolved', resolved_at = now(), resolved_by = $2, note = $3 
-         WHERE id = $1 
-         RETURNING id, trip_id, user_id, trigger, status, created_at, resolved_at, resolved_by, note`,
-        [eventId, actor.id, note]
-      );
-      if (res.rows.length > 0) {
-        const row = res.rows[0];
-        return {
-          id: Number(row.id),
-          tripId: row.trip_id ? Number(row.trip_id) : null,
-          userId: Number(row.user_id),
-          companyId: targetCompanyId,
-          trigger: row.trigger,
-          status: row.status,
-          createdAt: row.created_at,
-          resolvedAt: row.resolved_at,
-          resolvedBy: row.resolved_by ? Number(row.resolved_by) : null,
-          note: row.note,
-        };
-      }
-    } catch {
-      const mem = inMemorySosEvents.find((e) => e.id === eventId);
-      if (!mem) return null;
-      if (actor.role === 'admin') {
-        if (actor.companyId && mem.companyId && Number(actor.companyId) !== Number(mem.companyId)) {
-          return 'FORBIDDEN';
-        }
-      } else if (Number(actor.id) !== Number(mem.userId)) {
-        return 'FORBIDDEN';
-      }
-      mem.status = 'resolved';
-      mem.resolvedAt = new Date();
-      mem.resolvedBy = actor.id;
-      mem.note = note;
-      return mem;
-    }
-    return null;
-  }
-
-  public async getActiveEvents(companyId?: number, userId?: number): Promise<SosEvent[]> {
-    try {
-      const res = await pool.query(
-        `SELECT se.id, se.trip_id, se.user_id, u.company_id, se.trigger, se.status, se.created_at, se.note
-         FROM safety.sos_events se
-         JOIN core.users u ON u.id = se.user_id
-         WHERE se.status IN ('open', 'acknowledged')
-           AND ($1::bigint IS NULL OR u.company_id = $1::bigint)
-           AND ($2::bigint IS NULL OR se.user_id = $2::bigint)
-         ORDER BY se.created_at DESC`,
-        [companyId ?? null, userId ?? null]
-      );
-      return res.rows.map((row) => ({
-        id: Number(row.id),
-        tripId: row.trip_id ? Number(row.trip_id) : null,
-        userId: Number(row.user_id),
-        companyId: row.company_id ? Number(row.company_id) : null,
-        trigger: row.trigger,
-        status: row.status,
-        createdAt: row.created_at,
-        note: row.note,
-      }));
-    } catch {
-      return inMemorySosEvents.filter((e) => {
-        if (e.status !== 'open' && e.status !== 'acknowledged') return false;
-        if (companyId !== undefined && e.companyId !== undefined && e.companyId !== null && Number(e.companyId) !== Number(companyId)) {
-          return false;
-        }
-        if (userId !== undefined && Number(e.userId) !== Number(userId)) {
-          return false;
-        }
-        return true;
+  publish(event: SosEvent) {
+    const { tripId, companyId, id: eventId, userId, trigger, lat, lng, status } = event;
+    const type = status === 'open' ? 'sos' : 'sos_' + status;
+    const payload = {
+      v: 1,
+      type,
+      eventId,
+      tripId,
+      userId,
+      trigger,
+      lat,
+      lng,
+      status,
+      timestamp: new Date().toISOString(),
+    };
+    if (tripId) roomManager.broadcastToRoom('trip:' + tripId, payload);
+    if (companyId)
+      roomManager.broadcastToRoom('company-admins:' + companyId, {
+        ...payload,
+        type: status === 'open' ? 'sos_admin_alert' : type,
       });
-    }
+    if (status === 'open')
+      void this.notify(event).catch(() => console.error('Emergency email failed for incident', eventId));
+  }
+
+  private async notify({ userId, id, tripId, lat, lng }: SosEvent) {
+    const result = await pool.query(
+      'SELECT emergency_contact_email FROM safety.safety_preferences WHERE user_id=$1',
+      [userId]
+    );
+    const to = result.rows[0]?.emergency_contact_email;
+    if (to && mailerService.mode !== 'console')
+      await mailerService.sendMail({
+        to,
+        subject: 'EcoCommute emergency SOS #' + id,
+        text: `Your contact raised an SOS. Trip ${tripId ?? 'unspecified'}. Coordinates ${lat ?? 'unknown'}, ${lng ?? 'unknown'}.`,
+      });
+  }
+
+  async changeStatus(id: number, actor: SosActor, note?: string) {
+    const admin = actor.role === 'admin';
+    if (admin ? !actor.companyId : !note) return 'FORBIDDEN' as const;
+    const result = await pool.query<SosEvent>(
+      `UPDATE safety.sos_events SET ${
+        note
+          ? "status='resolved',resolved_at=now(),resolved_by=$2,resolution_note=$5"
+          : "status='acknowledged',acknowledged_at=now(),acknowledged_by=$2"
+      }
+      WHERE id=$1 AND (CASE WHEN $3::boolean THEN company_id=$4 ELSE user_id=$2 END)
+      AND status IN (${note ? "'open','acknowledged'" : "'open'"}) RETURNING ${columns}`,
+      [id, actor.id, admin, actor.companyId, ...(note ? [note] : [])]
+    );
+    const event = result.rows[0];
+    if (!event) return 'FORBIDDEN' as const;
+    this.publish(event);
+    return event;
+  }
+
+  async getActiveEvents(companyId?: number, userId?: number) {
+    return (
+      await pool.query<SosEvent>(
+        `SELECT ${columns} FROM safety.sos_events
+      WHERE status IN ('open','acknowledged') AND (company_id=$1 OR user_id=$2) ORDER BY created_at DESC`,
+        [companyId, userId]
+      )
+    ).rows;
   }
 }
-
 export const sosService = new SosService();

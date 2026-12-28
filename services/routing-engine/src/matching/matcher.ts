@@ -1,3 +1,4 @@
+import { profiles, EligibilityError, resolvePreference } from './eligibility.js';
 import { LatLng } from '../types/index.js';
 import { RoadGraph } from '../graph/graph.js';
 import { findShortestPathAStar } from '../routing/astar.js';
@@ -52,7 +53,6 @@ export class RouteOverlapMatcher {
   private graph?: RoadGraph;
   private offers: Map<string, RideOffer> = new Map();
   private requests: Map<string, RideRequest> = new Map();
-  private confirmedMatches: Map<string, MatchCandidate> = new Map();
 
   constructor(detourLimitMeters: number = 2500, graph?: RoadGraph) {
     this.detourLimitMeters = detourLimitMeters;
@@ -79,7 +79,7 @@ export class RouteOverlapMatcher {
       const offersRes = await pool.query(
         `SELECT id, user_id, ST_Y(origin::geometry) AS o_lat, ST_X(origin::geometry) AS o_lng,
                 ST_Y(destination::geometry) AS d_lat, ST_X(destination::geometry) AS d_lng,
-                recurring, women_only, created_at
+                recurring, women_only, seats_available, created_at
          FROM ride_offers
          ORDER BY created_at DESC LIMIT 200`
       );
@@ -91,7 +91,7 @@ export class RouteOverlapMatcher {
           destination: { lat: parseFloat(row.d_lat), lng: parseFloat(row.d_lng) },
           recurring: Boolean(row.recurring),
           womenOnly: Boolean(row.women_only),
-          seatsAvailable: 3,
+          seatsAvailable: row.seats_available,
           createdAt: row.created_at ? new Date(row.created_at).toISOString() : undefined,
         });
       }
@@ -99,8 +99,8 @@ export class RouteOverlapMatcher {
       const reqsRes = await pool.query(
         `SELECT id, user_id, ST_Y(origin::geometry) AS o_lat, ST_X(origin::geometry) AS o_lng,
                 ST_Y(destination::geometry) AS d_lat, ST_X(destination::geometry) AS d_lng,
-                created_at
-         FROM ride_requests
+                women_only,seats_needed,created_at
+         FROM ride_requests q WHERE NOT EXISTS (SELECT FROM matches m WHERE m.request_id=q.id AND m.status='confirmed')
          ORDER BY created_at DESC LIMIT 200`
       );
       for (const row of reqsRes.rows) {
@@ -109,7 +109,8 @@ export class RouteOverlapMatcher {
           userId: String(row.user_id),
           origin: { lat: parseFloat(row.o_lat), lng: parseFloat(row.o_lng) },
           destination: { lat: parseFloat(row.d_lat), lng: parseFloat(row.d_lng) },
-          seatsNeeded: 1,
+          seatsNeeded: row.seats_needed,
+          womenOnly: row.women_only,
           createdAt: row.created_at ? new Date(row.created_at).toISOString() : undefined,
         });
       }
@@ -136,54 +137,51 @@ export class RouteOverlapMatcher {
    * Persist ride offer to PostGIS `ride_offers` table when database is available.
    */
   public async persistOfferToDb(offer: RideOffer): Promise<void> {
-    this.addOffer(offer);
     const parsedId = Number(offer.userId);
     if (!Number.isInteger(parsedId) || parsedId <= 0) {
-      return;
+      throw new EligibilityError();
     }
-    try {
-      await pool.query(
-        `INSERT INTO ride_offers (user_id, origin, destination, recurring, women_only)
-         VALUES ($1, ST_SetSRID(ST_MakePoint($2, $3), 4326), ST_SetSRID(ST_MakePoint($4, $5), 4326), $6, $7)`,
-        [
-          parsedId,
-          offer.origin.lng,
-          offer.origin.lat,
-          offer.destination.lng,
-          offer.destination.lat,
-          Boolean(offer.recurring),
-          Boolean(offer.womenOnly),
-        ]
-      );
-    } catch {
-      // Standalone mode: in-memory map already updated
-    }
+    const result = await pool.query(
+      `INSERT INTO ride_offers (user_id, origin, destination, recurring, women_only,seats_available)
+         VALUES ($1, ST_SetSRID(ST_MakePoint($2, $3), 4326), ST_SetSRID(ST_MakePoint($4, $5), 4326), $6, $7,$8) RETURNING id`,
+      [
+        parsedId,
+        offer.origin.lng,
+        offer.origin.lat,
+        offer.destination.lng,
+        offer.destination.lat,
+        Boolean(offer.recurring),
+        Boolean(offer.womenOnly),
+        offer.seatsAvailable ?? 1,
+      ]
+    );
+    offer.id = 'offer-db-' + result.rows[0].id;
+    this.addOffer(offer);
   }
 
   /**
    * Persist ride request to PostGIS `ride_requests` table when database is available.
    */
   public async persistRequestToDb(req: RideRequest): Promise<void> {
-    this.addRequest(req);
     const parsedId = Number(req.userId);
     if (!Number.isInteger(parsedId) || parsedId <= 0) {
-      return;
+      throw new EligibilityError();
     }
-    try {
-      await pool.query(
-        `INSERT INTO ride_requests (user_id, origin, destination)
-         VALUES ($1, ST_SetSRID(ST_MakePoint($2, $3), 4326), ST_SetSRID(ST_MakePoint($4, $5), 4326))`,
-        [
-          parsedId,
-          req.origin.lng,
-          req.origin.lat,
-          req.destination.lng,
-          req.destination.lat,
-        ]
-      );
-    } catch {
-      // Standalone mode: in-memory map already updated
-    }
+    const result = await pool.query(
+      `INSERT INTO ride_requests (user_id, origin, destination,women_only,seats_needed)
+         VALUES ($1, ST_SetSRID(ST_MakePoint($2, $3), 4326), ST_SetSRID(ST_MakePoint($4, $5), 4326),$6,$7) RETURNING id`,
+      [
+        parsedId,
+        req.origin.lng,
+        req.origin.lat,
+        req.destination.lng,
+        req.destination.lat,
+        Boolean(req.womenOnly),
+        req.seatsNeeded ?? 1,
+      ]
+    );
+    req.id = 'request-db-' + result.rows[0].id;
+    this.addRequest(req);
   }
 
   public getOffers(): RideOffer[] {
@@ -233,6 +231,7 @@ export class RouteOverlapMatcher {
   public getPublicOffers(): RideOffer[] {
     return this.getOffers().map((o) => ({
       ...o,
+      womenOnly: undefined,
       origin: this.maskHomeCoordinate(o.origin),
       destination: this.maskHomeCoordinate(o.destination),
     }));
@@ -241,34 +240,13 @@ export class RouteOverlapMatcher {
   public getPublicRequests(): RideRequest[] {
     return this.getRequests().map((r) => ({
       ...r,
+      womenOnly: undefined,
       origin: this.maskHomeCoordinate(r.origin),
       destination: this.maskHomeCoordinate(r.destination),
     }));
   }
 
-  /**
-   * Cross-Module Contract C3: Reads `safety.safety_preferences.women_only`
-   * from PostgreSQL when available, falling back to the request flag offline.
-   */
-  public async resolveWomenOnlyPreference(userId: string, fallbackFlag: boolean): Promise<boolean> {
-    const numericId = parseInt(String(userId).replace(/\D/g, ''), 10);
-    if (!numericId || Number.isNaN(numericId)) return fallbackFlag;
-    try {
-      const res = await pool.query(
-        `SELECT sp.women_only, u.gender
-         FROM core.users u
-         LEFT JOIN safety.safety_preferences sp ON sp.user_id = u.id
-         WHERE u.id = $1`,
-        [numericId]
-      );
-      if (res.rows.length > 0) {
-        return Boolean(res.rows[0].women_only) || fallbackFlag;
-      }
-    } catch {
-      // Standalone mode fallback
-    }
-    return fallbackFlag;
-  }
+  public resolveWomenOnlyPreference = resolvePreference;
 
   /**
    * Computes road-network distance and polyline between two coordinates using A*,
@@ -317,6 +295,7 @@ export class RouteOverlapMatcher {
    * Filter candidates based on preferences (e.g., women-only filter & seat capacity).
    */
   public canMatch(offer: RideOffer, request: RideRequest): boolean {
+    if (offer.userId === request.userId) return false;
     if (offer.womenOnly || request.womenOnly) {
       if (!offer.womenOnly || !request.womenOnly) {
         return false;
@@ -333,10 +312,7 @@ export class RouteOverlapMatcher {
   /**
    * Computes detour and overlap metrics between a driver trip and rider request.
    */
-  public evaluateMatch(
-    offer: RideOffer,
-    request: RideRequest
-  ): MatchCandidate | null {
+  public evaluateMatch(offer: RideOffer, request: RideRequest): MatchCandidate | null {
     if (!this.canMatch(offer, request)) {
       return null;
     }
@@ -366,11 +342,7 @@ export class RouteOverlapMatcher {
     const netDistanceSavedKm = Math.max(0.05, (leg2.distanceM - detourAddedM) / 1000);
     const co2SavedKg = Number((netDistanceSavedKm * 0.171).toFixed(2));
 
-    const plannedPath: LatLng[] = [
-      ...leg1.path,
-      ...leg2.path.slice(1),
-      ...leg3.path.slice(1),
-    ];
+    const plannedPath: LatLng[] = [...leg1.path, ...leg2.path.slice(1), ...leg3.path.slice(1)];
 
     return {
       id: `match-${offer.id}-${request.id}`,
@@ -468,59 +440,101 @@ export class RouteOverlapMatcher {
     return selected;
   }
 
-  /**
-   * Confirms a match, decrements seat capacity, and publishes the planned polyline
-   * to `safety.route_boundaries` for Module 4's deviation detector (Contract C2).
-   */
-  public async confirmMatch(
-    offerId: string,
-    requestId: string,
-    tripId?: number
-  ): Promise<{ match: MatchCandidate; routeBoundaryPublished: boolean } | null> {
-    const offer = this.offers.get(offerId);
-    const request = this.requests.get(requestId);
-    if (!offer || !request) {
-      return null;
-    }
-
-    const match = this.evaluateMatch(offer, request);
-    if (!match) {
-      return null;
-    }
-
-    match.status = 'confirmed';
-    this.confirmedMatches.set(`${offerId}:${requestId}`, match);
-
-    // Decrement offer available seats
-    const needed = request.seatsNeeded ?? 1;
-    if (typeof offer.seatsAvailable === 'number') {
-      offer.seatsAvailable = Math.max(0, offer.seatsAvailable - needed);
-    }
-
-    let routeBoundaryPublished = false;
-    const path = match.plannedPath && match.plannedPath.length >= 2
-      ? match.plannedPath
-      : [offer.origin, request.origin, request.destination, offer.destination];
-
-    // Build WKT LineString in PostGIS (lng lat) order
-    if (!tripId || !Number.isInteger(tripId) || tripId <= 0) {
-      return { match, routeBoundaryPublished: false };
-    }
-    const wktCoords = path.map((pt) => `${pt.lng} ${pt.lat}`).join(', ');
-    const lineStringWkt = `LINESTRING(${wktCoords})`;
-
-    try {
-      await pool.query(
-        `INSERT INTO safety.route_boundaries (trip_id, geom, mild_threshold_m, severe_threshold_m)
-         VALUES ($1, ST_GeomFromText($2, 4326), 250, 1000)
-         ON CONFLICT (trip_id) DO UPDATE SET geom = EXCLUDED.geom`,
-        [tripId, lineStringWkt]
+  // A request-scoped copy keeps private profile information out of the public ride cache.
+  public async eligibleSnapshot(
+    actor: string,
+    offers = this.getOffers(),
+    requests = this.getRequests(),
+    client?: import('pg').PoolClient
+  ) {
+    const view = new RouteOverlapMatcher(this.detourLimitMeters, this.graph);
+    const users = await profiles(
+      [actor, ...offers.map((o) => o.userId), ...requests.map((r) => r.userId)],
+      client
+    );
+    const company = users.get(actor)?.company;
+    function eligible(ride: RideOffer | RideRequest) {
+      const profile = users.get(ride.userId);
+      return (
+        profile &&
+        profile.company === company &&
+        (!(profile.restricted || ride.womenOnly) || profile.eligible)
       );
-      routeBoundaryPublished = true;
-    } catch {
-      // Standalone mode: DB may not be active
     }
+    for (const o of offers)
+      if (eligible(o)) view.addOffer({ ...o, womenOnly: o.womenOnly || users.get(o.userId)?.restricted });
+    for (const r of requests)
+      if (eligible(r)) view.addRequest({ ...r, womenOnly: r.womenOnly || users.get(r.userId)?.restricted });
+    return view;
+  }
 
-    return { match, routeBoundaryPublished };
+  public async confirmMatch(offerId: string, requestId: string, tripId: number | undefined, actor: string) {
+    const offer = this.offers.get(offerId),
+      request = this.requests.get(requestId);
+    if (!offer || !request || ![offer.userId, request.userId].includes(actor)) return null;
+    const db = await pool.connect();
+    try {
+      await db.query('BEGIN');
+      const view = await this.eligibleSnapshot(actor, [offer], [request], db);
+      const o = view.getOfferById(offerId),
+        r = view.getRequestById(requestId);
+      if (!o || !r) throw new EligibilityError();
+      const offerKey = offerId.replace('offer-db-', ''),
+        requestKey = requestId.replace('request-db-', '');
+      const {
+        rows: [capacity],
+      } = await db.query('SELECT seats_available FROM ride_offers WHERE id=$1 FOR UPDATE', [offerKey]);
+      if (
+        !capacity ||
+        (await db.query("SELECT FROM matches WHERE request_id=$1 AND status='confirmed'", [requestKey]))
+          .rowCount
+      )
+        throw new EligibilityError();
+      o.seatsAvailable = capacity.seats_available;
+      const match = view.evaluateMatch(o, r);
+      if (!match) throw new EligibilityError();
+      // Never let a client overwrite another driver's corridor.
+      const {
+        rows: [trip],
+      } = tripId
+        ? await db.query(
+            `SELECT t.id FROM core.trips t JOIN core.users u ON u.id=t.driver_user_id
+        WHERE t.id=$1 AND t.kind='carpool' AND t.driver_user_id=$2 AND t.company_id=u.company_id AND t.status='scheduled'
+        AND NOT EXISTS(SELECT FROM core.trip_participants WHERE trip_id=t.id AND role='rider') FOR UPDATE`,
+            [tripId, o.userId]
+          )
+        : await db.query(
+            "INSERT INTO core.trips(kind,company_id,driver_user_id) SELECT 'carpool',company_id,id FROM core.users WHERE id=$1 RETURNING id",
+            [o.userId]
+          );
+      if (!trip) throw new EligibilityError();
+      const path = match.plannedPath?.length ? match.plannedPath : [o.origin, r.destination];
+      await db.query(
+        `INSERT INTO safety.route_boundaries(trip_id,geom) VALUES($1,ST_SetSRID(ST_GeomFromGeoJSON($2::text),4326))
+       ON CONFLICT(trip_id) DO UPDATE SET geom=excluded.geom,detector_state=NULL`,
+        [trip.id, JSON.stringify({ type: 'LineString', coordinates: path.map((p) => [p.lng, p.lat]) })]
+      );
+      await db.query(
+        "INSERT INTO core.trip_participants(trip_id,user_id,role) VALUES($1,$2,'driver'),($1,$3,'rider') ON CONFLICT DO NOTHING",
+        [trip.id, o.userId, r.userId]
+      );
+      await db.query(
+        "INSERT INTO matches(offer_id,request_id,overlap_pct,detour_added_m,status) VALUES($1,$2,$3,$4,'confirmed')",
+        [offerKey, requestKey, match.overlapPct, match.detourAddedM]
+      );
+      const left = capacity.seats_available - (r.seatsNeeded ?? 1);
+      await db.query('UPDATE ride_offers SET seats_available=$2 WHERE id=$1', [offerKey, left]);
+      await db.query('COMMIT');
+      offer.seatsAvailable = left;
+      this.requests.delete(requestId);
+      match.status = 'confirmed';
+      return { match, tripId: Number(trip.id), routeBoundaryPublished: true };
+    } catch (err) {
+      await db.query('ROLLBACK');
+      if (err instanceof EligibilityError) return null;
+      throw err;
+    } finally {
+      db.release();
+    }
   }
 }

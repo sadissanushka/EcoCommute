@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 export type UserRole = 'employee' | 'driver' | 'admin' | 'policymaker';
 export type TripKind = 'carpool' | 'shuttle';
-export type AnomalyLevel = 'warning' | 'admin_alert' | 'auto_sos' | 'stall' | 'trip_end';
+export type AnomalyLevel = 'normal' | 'warning' | 'admin_alert' | 'auto_sos' | 'stall' | 'trip_end';
 export type SosTrigger = 'manual' | 'auto_anomaly';
 export type SosStatus = 'open' | 'acknowledged' | 'resolved';
 
@@ -10,8 +10,9 @@ export interface AuthUser {
   id: number;
   email: string;
   role: UserRole;
-  companyId: number;
+  companyId: number | null;
   corporateVerified: boolean;
+  sessionExpires?: number;
 }
 
 export interface WsTicket {
@@ -19,8 +20,9 @@ export interface WsTicket {
   userId: number;
   email: string;
   role: UserRole;
-  companyId: number;
+  companyId: number | null;
   corporateVerified: boolean;
+  sessionExpires?: number;
   expiresAt: number; // Unix timestamp ms
 }
 
@@ -31,31 +33,36 @@ export const JoinMessageSchema = z.object({
   tripId: z.number().int().positive(),
 });
 
-export const LocationMessageSchema = z.object({
-  v: z.literal(1),
-  type: z.literal('location'),
-  tripId: z.number().int().positive(),
-  lat: z.number().min(-90).max(90),
-  lng: z.number().min(-180).max(180),
-  speed: z.number().min(0).optional(),
-  heading: z.number().min(0).max(360).optional(),
-  accuracy: z.number().min(0).optional(),
-  recordedAt: z.string().datetime().optional(),
-});
+export const LocationMessageSchema = z
+  .object({
+    v: z.literal(1),
+    type: z.literal('location'),
+    tripId: z.number().int().positive(),
+    lat: z.number().min(-90).max(90),
+    lng: z.number().min(-180).max(180),
+    speed: z.number().min(0).optional(),
+    heading: z.number().min(0).max(360).optional(),
+    accuracy: z.number().min(0),
+    recordedAt: z.string().datetime(),
+  })
+  .strict();
 
 export const PingMessageSchema = z.object({
   v: z.literal(1),
   type: z.literal('ping'),
 });
 
-export const SosMessageSchema = z.object({
-  v: z.literal(1),
-  type: z.literal('sos'),
-  tripId: z.number().int().positive(),
-  lat: z.number().min(-90).max(90).optional(),
-  lng: z.number().min(-180).max(180).optional(),
-  note: z.string().max(500).optional(),
-});
+export const SosMessageSchema = z
+  .object({
+    v: z.literal(1),
+    type: z.literal('sos'),
+    tripId: z.number().int().positive(),
+    lat: z.number().min(-90).max(90).optional(),
+    lng: z.number().min(-180).max(180).optional(),
+    note: z.string().max(500).optional(),
+  })
+  .strict()
+  .refine((p) => (p.lat === undefined) === (p.lng === undefined));
 
 export type ClientMessage =
   | z.infer<typeof JoinMessageSchema>

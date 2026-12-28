@@ -464,3 +464,24 @@ CREATE TABLE IF NOT EXISTS safety.safety_preferences (
   emergency_contact_email TEXT,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Module 4 incident monitoring and request preferences
+ALTER TABLE core.trips ADD COLUMN IF NOT EXISTS shuttle_trip_id BIGINT UNIQUE REFERENCES booking.shuttle_trips(id) ON DELETE SET NULL;
+ALTER TABLE safety.route_boundaries ADD COLUMN IF NOT EXISTS detector_state JSONB;
+ALTER TABLE safety.sos_events
+  ADD COLUMN IF NOT EXISTS company_id BIGINT REFERENCES core.companies(id),
+  ADD COLUMN IF NOT EXISTS acknowledged_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS acknowledged_by BIGINT REFERENCES core.users(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS resolution_note TEXT;
+UPDATE safety.sos_events e SET company_id = CASE WHEN e.trip_id IS NULL THEN u.company_id
+  ELSE (SELECT company_id FROM core.trips WHERE id=e.trip_id) END
+FROM core.users u WHERE u.id=e.user_id AND e.company_id IS NULL;
+ALTER TABLE safety.anomaly_log DROP CONSTRAINT IF EXISTS anomaly_log_level_check;
+ALTER TABLE safety.anomaly_log ADD CONSTRAINT anomaly_log_level_check
+  CHECK (level IN ('normal','warning','admin_alert','auto_sos','stall','trip_end'));
+CREATE INDEX IF NOT EXISTS idx_sos_company_time ON safety.sos_events(company_id,created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_anomaly_trip_recent ON safety.anomaly_log(trip_id,id DESC);
+-- Routing tables are provisioned by Docker and optional in migration-only installs.
+ALTER TABLE IF EXISTS ride_offers ADD COLUMN IF NOT EXISTS seats_available INT NOT NULL DEFAULT 3;
+ALTER TABLE IF EXISTS ride_requests ADD COLUMN IF NOT EXISTS seats_needed INT NOT NULL DEFAULT 1;
+ALTER TABLE IF EXISTS ride_requests ADD COLUMN IF NOT EXISTS women_only BOOLEAN NOT NULL DEFAULT false;

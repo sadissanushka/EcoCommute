@@ -24,7 +24,7 @@ export const EmergencySos: React.FC<EmergencySosProps> = ({ onBack: _onBack }) =
       .getMyBookings()
       .then((bookings) => {
         const active = bookings.find((b) => b.status === 'confirmed' || b.status === 'boarded');
-        if (active) setActiveTripId(active.tripId);
+        if (active) return safetyApi.shuttleTrip(active.tripId).then(setActiveTripId);
       })
       .catch(() => {});
 
@@ -134,7 +134,7 @@ export const EmergencySos: React.FC<EmergencySosProps> = ({ onBack: _onBack }) =
                 </span>
                 <span className="block text-xs font-bold text-on-surface truncate">
                   {coords
-                    ? `${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)} (±${coords.accuracy || 10}m)`
+                    ? `${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)} (±${coords.accuracy ?? 'unknown'}m)`
                     : geoError || 'Acquiring GPS location...'}
                 </span>
               </div>
@@ -149,7 +149,7 @@ export const EmergencySos: React.FC<EmergencySosProps> = ({ onBack: _onBack }) =
           <div className="mt-2 pt-2 flex items-center gap-1.5 border-t border-surface-container-high/60">
             <span className="material-symbols-outlined text-primary text-[16px]">verified_user</span>
             <span className="text-[11px] text-on-surface-variant font-medium">
-              Real-time PostGIS corridor buffer active for safety monitoring
+              {activeTripId ? 'Linked to safety trip #'+activeTripId : 'SOS available without an active trip'}
             </span>
           </div>
         </div>
@@ -220,7 +220,7 @@ export const EmergencySos: React.FC<EmergencySosProps> = ({ onBack: _onBack }) =
 
             <h2 className="text-lg font-bold text-on-error-container">
               {triggered
-                ? 'Emergency SOS Dispatched!'
+                ? 'Emergency SOS recorded'
                 : holding
                 ? `Holding... ${progress}%`
                 : 'Hold 3s for SOS'}
@@ -228,8 +228,8 @@ export const EmergencySos: React.FC<EmergencySosProps> = ({ onBack: _onBack }) =
 
             <p className="text-xs text-on-error-container/85 mt-1 max-w-xs leading-relaxed">
               {triggered
-                ? 'Live telemetry and incident ticket dispatched to Corporate Safety Desk and Emergency Services.'
-                : 'Dispatches real-time coordinates to Corporate Safety Desk and local emergency dispatch.'}
+                ? 'SOS recorded. Call emergency services directly if needed.'
+                : 'Shares your available location with company safety administrators.'}
             </p>
 
             <div className="mt-4 inline-flex items-center gap-1.5 bg-surface-container-lowest text-error px-3 py-1 rounded-full text-xs font-semibold shadow-sm">
@@ -307,7 +307,7 @@ export const EmergencySos: React.FC<EmergencySosProps> = ({ onBack: _onBack }) =
           <div className="bg-white rounded-2xl p-5 max-w-sm w-full border border-slate-200 flex flex-col gap-3">
             <h3 className="text-base font-bold text-slate-900">Confirm Emergency SOS</h3>
             <p className="text-xs text-slate-600">
-              Dispatch an emergency SOS alert to the 24/7 Corporate Safety Desk{coords ? ` with your live coordinates (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})` : ''}?
+              Dispatch an emergency SOS alert to the company safety administrators{coords ? ` with your live coordinates (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})` : ''}?
             </p>
             <div className="flex justify-end gap-2 pt-2">
               <button

@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import { useSafetyPreference } from '../components/SafetyPreferences';
+import React, { useEffect, useRef, useState } from 'react';
 import { routingApi, RideMatchItem } from '../api/client';
 import { SharedRouteMap } from '../components/SharedRouteMap';
 import { User } from '../types';
@@ -21,21 +22,25 @@ export const RideMatching: React.FC<RideMatchingProps> = ({ user }) => {
   const [destIdx, setDestIdx] = useState(3);
   const [timeWindow, setTimeWindow] = useState('08:00 AM');
   const [recurring, setRecurring] = useState(true);
-  const [womenOnly, setWomenOnly] = useState(false);
+  const preference = useSafetyPreference();
+  const { womenOnly } = preference;
   const [seats, setSeats] = useState(1);
   const [submitting, setSubmitting] = useState(false);
   const [matches, setMatches] = useState<RideMatchItem[]>([]);
   const [selectedMatch, setSelectedMatch] = useState<RideMatchItem | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const matchRequest = useRef(0);
 
   const loadMatches = async (rideId?: string) => {
+    const requestId = ++matchRequest.current;
     const list = await routingApi.getMatches(rideId);
+    if (requestId !== matchRequest.current) return;
     setMatches(list);
-    if (list.length > 0) setSelectedMatch(list[0]);
+    setSelectedMatch(list[0] ?? null);
   };
 
   useEffect(() => {
-    loadMatches();
+    loadMatches().catch(() => setStatusMessage('Could not load matches. Retry your search.'));
   }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -45,37 +50,46 @@ export const RideMatching: React.FC<RideMatchingProps> = ({ user }) => {
     const orig = CORRIDOR_PRESETS[originIdx];
     const dest = CORRIDOR_PRESETS[destIdx];
 
-    const res = await routingApi.publishRide({
-      type: mode,
-      userId: String(user?.id || 'user-demo'),
-      userName: user?.fullName || 'Anushka Thisera',
-      origin: { lat: orig.lat, lng: orig.lng },
-      destination: { lat: dest.lat, lng: dest.lng },
-      timeWindowStart: timeWindow,
-      womenOnly,
-      seats,
-      vehicle: mode === 'offer' ? 'Corporate Carpool Sedan' : undefined,
-    });
+    try {
+      const res = await routingApi.publishRide({
+        type: mode,
+        userName: user?.fullName,
+        origin: { lat: orig.lat, lng: orig.lng },
+        destination: { lat: dest.lat, lng: dest.lng },
+        timeWindowStart: timeWindow,
+        womenOnly,
+        seats,
+        vehicle: mode === 'offer' ? 'Corporate Carpool Sedan' : undefined,
+      });
 
-    setStatusMessage(res.message || 'Ride published!');
-    await loadMatches(res?.data?.id);
-    setSubmitting(false);
+      setStatusMessage(res.message || 'Ride published!');
+      await loadMatches(res?.data?.id);
+    } catch {
+      setStatusMessage('Could not publish or load matches. Check your safety settings and retry.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleConfirmMatch = async (match: RideMatchItem) => {
-    const res = await routingApi.confirmMatch(match.offerId, match.requestId, 1);
-    setMatches((prev) =>
-      prev.map((m) =>
-        m.offerId === match.offerId && m.requestId === match.requestId
-          ? { ...m, status: 'confirmed' }
-          : m
-      )
-    );
-    setStatusMessage(
-      res.routeBoundaryPublished
-        ? 'Match confirmed & safety corridor published to Module 4!'
-        : 'Match confirmed!'
-    );
+    try {
+      const res = await routingApi.confirmMatch(match.offerId, match.requestId);
+      setMatches((prev) =>
+        prev.map((m) =>
+          m.offerId === match.offerId && m.requestId === match.requestId ? { ...m, status: 'confirmed' } : m
+        )
+      );
+      setStatusMessage(
+        res.routeBoundaryPublished
+          ? 'Match confirmed & safety corridor published to Module 4!'
+          : 'Match confirmed!'
+      );
+    } catch {
+      setStatusMessage('Match unavailable. Check safety preferences and search again.');
+      setMatches([]);
+      setSelectedMatch(null);
+      await preference.refresh();
+    }
   };
 
   const previewPath = selectedMatch?.plannedPath || [
@@ -182,19 +196,12 @@ export const RideMatching: React.FC<RideMatchingProps> = ({ user }) => {
               />
               <span>Recurring weekday commute</span>
             </label>
-            <label className="flex items-center gap-2 font-medium text-on-surface cursor-pointer">
-              <input
-                type="checkbox"
-                checked={womenOnly}
-                onChange={(e) => setWomenOnly(e.target.checked)}
-              />
-              <span>Women-only match</span>
-            </label>
+            {preference.rideControl}
           </div>
 
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || preference.blocked}
             className="w-full py-2.5 rounded-xl bg-primary text-on-primary font-bold shadow hover:bg-primary-container transition-all cursor-pointer disabled:opacity-50"
           >
             {submitting
