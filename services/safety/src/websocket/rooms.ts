@@ -3,10 +3,13 @@ import { pool } from '../db/pool';
 import { config } from '../config';
 import { AuthUser, ParticipantState } from '../types';
 
+export type TripParticipantRole = 'driver' | 'rider' | 'admin';
+
 export interface ConnectedSocket extends WebSocket {
   isAlive: boolean;
   user: AuthUser;
   rooms: Set<string>;
+  tripRoles?: Map<number, TripParticipantRole>;
   messageCount: number;
   lastMessageReset: number;
 }
@@ -16,13 +19,32 @@ export class RoomManager {
   private tripParticipantsCache: Map<number, ParticipantState[]> = new Map();
 
   /**
-   * Authorizes a user to join a trip room.
-   * User must be a participant in core.trip_participants OR role='admin' of the trip's company.
+   * Resolves the user's trip-specific role ('driver' | 'rider' | 'admin') or null if unauthorized.
+   * Supports both corporate shuttles (booking.shuttle_trips / booking.bookings) AND
+   * peer-to-peer corporate carpools (core.trips / core.trip_participants), where an employee
+   * who published a carpool ride acts as the trip's 'driver'.
    */
-  public async authorizeTripJoin(tripId: number, user: AuthUser): Promise<boolean> {
-    // Company admins are authorized for trips belonging to their company
-    if (user.role === 'admin') {
-      try {
+  public async resolveTripRole(tripId: number, user: AuthUser): Promise<TripParticipantRole | null> {
+    try {
+      // 1. Check if user is the assigned driver / carpool host for this trip
+      const driverRes = await pool.query(
+        `SELECT 1 FROM core.trips WHERE id = $1 AND driver_user_id = $2
+         UNION
+         SELECT 1 FROM core.trip_participants WHERE trip_id = $1 AND user_id = $2 AND role = 'driver'
+         UNION
+         SELECT 1
+         FROM booking.shuttle_trips st
+         JOIN booking.drivers d ON d.id = st.driver_id
+         WHERE st.id = $1 AND d.user_id = $2
+         LIMIT 1`,
+        [tripId, user.id]
+      );
+      if (driverRes.rows.length > 0) {
+        return 'driver';
+      }
+
+      // 2. Company admins are authorized for trips belonging to their company
+      if (user.role === 'admin') {
         const companyRes = await pool.query(
           `SELECT company_id FROM core.trips WHERE id = $1
            UNION ALL
@@ -36,38 +58,41 @@ export class RoomManager {
           companyRes.rows.length > 0 &&
           companyRes.rows.some((r) => !user.companyId || !r.company_id || Number(r.company_id) === Number(user.companyId))
         ) {
-          return true;
+          return 'admin';
         }
         if (companyRes.rows.length === 0 && config.nodeEnv === 'test') {
-          return true;
+          return 'admin';
         }
-      } catch {
-        return config.nodeEnv === 'test';
       }
-    }
 
-    try {
-      const res = await pool.query(
-        `SELECT 'participant' AS role FROM core.trip_participants WHERE trip_id = $1 AND user_id = $2
+      // 3. Check if user is a booked shuttle passenger or matched carpool rider
+      const riderRes = await pool.query(
+        `SELECT 1 FROM core.trip_participants WHERE trip_id = $1 AND user_id = $2
          UNION
-         SELECT 'rider' AS role FROM booking.bookings WHERE trip_id = $1 AND user_id = $2 AND status != 'cancelled'
-         UNION
-         SELECT 'driver' AS role FROM core.trips WHERE id = $1 AND driver_user_id = $2
-         UNION
-         SELECT 'driver' AS role
-         FROM booking.shuttle_trips st
-         JOIN booking.drivers d ON d.id = st.driver_id
-         WHERE st.id = $1 AND d.user_id = $2`,
+         SELECT 1 FROM booking.bookings WHERE trip_id = $1 AND user_id = $2 AND status != 'cancelled'
+         LIMIT 1`,
         [tripId, user.id]
       );
-      if (res.rows.length > 0) {
-        return true;
+      if (riderRes.rows.length > 0) {
+        return 'rider';
       }
     } catch {
-      return config.nodeEnv === 'test';
+      if (config.nodeEnv === 'test') {
+        if (user.role === 'admin') return 'admin';
+        if (user.role === 'driver') return 'driver';
+        return 'rider';
+      }
     }
 
-    return false;
+    return null;
+  }
+
+  /**
+   * Authorizes a user to join a trip room.
+   */
+  public async authorizeTripJoin(tripId: number, user: AuthUser): Promise<boolean> {
+    const role = await this.resolveTripRole(tripId, user);
+    return role !== null;
   }
 
   public joinRoom(roomName: string, socket: ConnectedSocket): void {
@@ -139,6 +164,7 @@ export class RoomManager {
     const list = this.tripParticipantsCache.get(tripId)!;
     const existing = list.find((p) => p.userId === userId);
     if (existing) {
+      existing.role = role;
       existing.lastLocation = location;
     } else {
       list.push({ userId, role, lastLocation: location });

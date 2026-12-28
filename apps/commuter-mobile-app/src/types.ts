@@ -57,8 +57,9 @@ export interface AuthTokens {
 }
 
 export interface ShuttleStop {
-  stopName: string;
-  seq: number;
+  name?: string;
+  stopName?: string;
+  seq?: number;
   scheduledTime?: string;
   lat: number;
   lng: number;

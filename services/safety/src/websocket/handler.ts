@@ -1,4 +1,3 @@
-import { WebSocket } from 'ws';
 import { ConnectedSocket, roomManager } from './rooms';
 import { gpsBuffer } from './gpsIngestion';
 import { pointToRouteDistanceMeters } from '../detector/routeDistance';
@@ -12,15 +11,18 @@ import {
 
 // Per-trip active anomaly detectors (pruned automatically when trip room empties)
 export const activeDetectors = new Map<number, TripDetectorStateMachine>();
-// Per-trip cached route boundaries
+// Per-trip cached route boundaries with short TTL so updated carpool match routes refresh promptly
 export const cachedRouteBoundaries = new Map<number, [number, number][]>();
+const cachedBoundaryTimestamps = new Map<number, number>();
+const BOUNDARY_CACHE_TTL_MS = 5000;
 
 roomManager.onTripRoomEmpty((tripId: number) => {
   activeDetectors.delete(tripId);
 });
 
 export async function loadRouteBoundary(tripId: number): Promise<[number, number][]> {
-  if (cachedRouteBoundaries.has(tripId)) {
+  const cachedAt = cachedBoundaryTimestamps.get(tripId) || 0;
+  if (cachedRouteBoundaries.has(tripId) && Date.now() - cachedAt < BOUNDARY_CACHE_TTL_MS) {
     return cachedRouteBoundaries.get(tripId)!;
   }
 
@@ -34,8 +36,29 @@ export async function loadRouteBoundary(tripId: number): Promise<[number, number
     if (res.rows.length > 0 && res.rows[0].geojson && Array.isArray(res.rows[0].geojson.coordinates)) {
       const coords = res.rows[0].geojson.coordinates as [number, number][];
       cachedRouteBoundaries.set(tripId, coords);
+      cachedBoundaryTimestamps.set(tripId, Date.now());
       return coords;
     }
+
+    // Fallback to shuttle_routes stops_json if route_boundaries entry was not seeded yet
+    const stopsRes = await pool.query(
+      `SELECT sr.stops_json
+       FROM booking.shuttle_trips st
+       JOIN booking.shuttle_routes sr ON sr.id = st.route_id
+       WHERE st.id = $1`,
+      [tripId]
+    );
+    if (stopsRes.rows.length > 0 && Array.isArray(stopsRes.rows[0].stops_json)) {
+      const coords = stopsRes.rows[0].stops_json
+        .filter((s: any) => Number.isFinite(Number(s?.lng)) && Number.isFinite(Number(s?.lat)))
+        .map((s: any) => [Number(s.lng), Number(s.lat)] as [number, number]);
+      if (coords.length >= 2) {
+        cachedRouteBoundaries.set(tripId, coords);
+        cachedBoundaryTimestamps.set(tripId, Date.now());
+        return coords;
+      }
+    }
+
     return [];
   } catch {
     if (process.env.NODE_ENV === 'test') {
@@ -50,6 +73,95 @@ export async function loadRouteBoundary(tripId: number): Promise<[number, number
     }
     return [];
   }
+}
+
+export async function loadLatestTripTelemetry(tripId: number): Promise<{
+  tripStatus: string;
+  lastLocation: {
+    userId: number;
+    lat: number;
+    lng: number;
+    speed: number;
+    heading: number;
+    accuracy: number;
+    recordedAt: string;
+  } | null;
+}> {
+  let tripStatus = 'scheduled';
+  let lastLocation: {
+    userId: number;
+    lat: number;
+    lng: number;
+    speed: number;
+    heading: number;
+    accuracy: number;
+    recordedAt: string;
+  } | null = null;
+
+  // Check in-memory room cache first
+  const memParticipants = roomManager.getTripParticipants(tripId);
+  const memDriver =
+    memParticipants.find((p) => p.role === 'driver' && p.lastLocation) ||
+    memParticipants.find((p) => p.lastLocation);
+  if (memDriver?.lastLocation) {
+    lastLocation = {
+      userId: memDriver.userId,
+      lat: memDriver.lastLocation.lat,
+      lng: memDriver.lastLocation.lng,
+      speed: memDriver.lastLocation.speed ?? 0,
+      heading: memDriver.lastLocation.heading ?? 0,
+      accuracy: memDriver.lastLocation.accuracy ?? 10,
+      recordedAt: memDriver.lastLocation.recordedAt,
+    };
+  }
+
+  try {
+    const statusRes = await pool.query(
+      `SELECT COALESCE(
+         (SELECT st.status FROM booking.shuttle_trips st WHERE st.id = $1),
+         (SELECT ct.status FROM core.trips ct WHERE ct.id = $1),
+         'scheduled'
+       ) AS status`,
+      [tripId]
+    );
+    if (statusRes.rows[0]?.status) {
+      tripStatus = statusRes.rows[0].status;
+    }
+
+    if (!lastLocation) {
+      const locRes = await pool.query(
+        `SELECT user_id,
+                ST_Y(geom::geometry) AS lat,
+                ST_X(geom::geometry) AS lng,
+                COALESCE(speed_mps, 0) AS speed_mps,
+                COALESCE(heading, 0) AS heading,
+                COALESCE(accuracy_m, 10) AS accuracy_m,
+                recorded_at
+         FROM safety.tracking_points
+         WHERE trip_id = $1
+           AND recorded_at > now() - interval '6 hours'
+         ORDER BY recorded_at DESC
+         LIMIT 1`,
+        [tripId]
+      );
+      if (locRes.rows.length > 0) {
+        const r = locRes.rows[0];
+        lastLocation = {
+          userId: Number(r.user_id),
+          lat: parseFloat(r.lat),
+          lng: parseFloat(r.lng),
+          speed: parseFloat(r.speed_mps),
+          heading: parseFloat(r.heading),
+          accuracy: parseFloat(r.accuracy_m),
+          recordedAt: new Date(r.recorded_at).toISOString(),
+        };
+      }
+    }
+  } catch {
+    // standalone / test fallback
+  }
+
+  return { tripStatus, lastLocation };
 }
 
 export function handleWebSocketMessage(ws: ConnectedSocket, data: Buffer | string): void {
@@ -77,11 +189,16 @@ export function handleWebSocketMessage(ws: ConnectedSocket, data: Buffer | strin
 
     const { tripId } = valid.data;
 
-    roomManager.authorizeTripJoin(tripId, ws.user).then((authorized) => {
-      if (!authorized) {
+    roomManager.resolveTripRole(tripId, ws.user).then(async (tripRole) => {
+      if (!tripRole) {
         ws.close(4403, 'Forbidden: User not in trip participants');
         return;
       }
+
+      if (!ws.tripRoles) {
+        ws.tripRoles = new Map();
+      }
+      ws.tripRoles.set(tripId, tripRole);
 
       const roomName = `trip:${tripId}`;
       roomManager.joinRoom(roomName, ws);
@@ -96,20 +213,65 @@ export function handleWebSocketMessage(ws: ConnectedSocket, data: Buffer | strin
         activeDetectors.set(tripId, new TripDetectorStateMachine());
       }
 
-      const participants = roomManager.getTripParticipants(tripId);
+      // Hydrate latest tracking point & trip status so late-joining passengers immediately see the driver
+      const [boundaryCoords, latest] = await Promise.all([
+        loadRouteBoundary(tripId),
+        loadLatestTripTelemetry(tripId),
+      ]);
 
-      loadRouteBoundary(tripId).then((boundaryCoords) => {
-        const corridor = boundaryCoords.map(([lng, lat]) => ({ lat, lng }));
-        ws.send(JSON.stringify({
+      if (latest.lastLocation && roomManager.getTripParticipants(tripId).length === 0) {
+        roomManager.updateParticipantLocation(tripId, latest.lastLocation.userId, 'driver', {
+          lat: latest.lastLocation.lat,
+          lng: latest.lastLocation.lng,
+          speed: latest.lastLocation.speed,
+          heading: latest.lastLocation.heading,
+          accuracy: latest.lastLocation.accuracy,
+          recordedAt: latest.lastLocation.recordedAt,
+        });
+      }
+
+      const participants = roomManager.getTripParticipants(tripId);
+      const corridor = boundaryCoords.map(([lng, lat]) => ({ lat, lng }));
+
+      ws.send(
+        JSON.stringify({
           v: 1,
           type: 'joined',
           tripId,
           userId: ws.user.id,
-          role: ws.user.role,
+          role: tripRole,
+          tripStatus: latest.tripStatus,
           participants,
           corridor,
-        }));
-      });
+        })
+      );
+    });
+    return;
+  }
+
+  // 2b. TRIP STATUS BROADCAST (when driver starts or completes ride)
+  if (parsed.type === 'trip_status') {
+    const tripId = Number(parsed.tripId);
+    const status = String(parsed.status || '');
+    if (!Number.isInteger(tripId) || tripId <= 0 || !['boarding', 'in_progress', 'completed'].includes(status)) {
+      return;
+    }
+    const roomName = `trip:${tripId}`;
+    const tripRole = ws.tripRoles?.get(tripId);
+    const canBroadcastStatus =
+      tripRole === 'driver' ||
+      tripRole === 'admin' ||
+      (tripRole === undefined && (ws.user.role === 'driver' || ws.user.role === 'admin'));
+    if (!ws.rooms.has(roomName) || !canBroadcastStatus) {
+      return;
+    }
+    roomManager.broadcastToRoom(roomName, {
+      v: 1,
+      type: 'trip_status',
+      tripId,
+      status,
+      updatedBy: ws.user.id,
+      timestamp: new Date().toISOString(),
     });
     return;
   }
@@ -131,8 +293,14 @@ export function handleWebSocketMessage(ws: ConnectedSocket, data: Buffer | strin
       return;
     }
 
-    // Restrict shuttle location publishing to assigned drivers or admins
-    if (ws.user.role !== 'driver' && ws.user.role !== 'admin') {
+    // Authorize vehicle telemetry publishing by trip-specific driver role (shuttle driver OR carpool host) or admin
+    const tripRole = ws.tripRoles?.get(tripId);
+    const canPublishTelemetry =
+      tripRole === 'driver' ||
+      tripRole === 'admin' ||
+      (tripRole === undefined && (ws.user.role === 'driver' || ws.user.role === 'admin'));
+
+    if (!canPublishTelemetry) {
       ws.send(
         JSON.stringify({
           v: 1,
@@ -163,8 +331,9 @@ export function handleWebSocketMessage(ws: ConnectedSocket, data: Buffer | strin
       recordedAt,
     });
 
-    // Update memory state
-    roomManager.updateParticipantLocation(tripId, ws.user.id, ws.user.role, {
+    // Update memory state under 'driver' role so passengers immediately identify the vehicle location
+    const effectiveRole = tripRole === 'admin' ? 'admin' : 'driver';
+    roomManager.updateParticipantLocation(tripId, ws.user.id, effectiveRole, {
       lat,
       lng,
       speed,
@@ -173,23 +342,31 @@ export function handleWebSocketMessage(ws: ConnectedSocket, data: Buffer | strin
       recordedAt,
     });
 
-    // Broadcast location to all room participants
+    const cachedPolyline = cachedRouteBoundaries.get(tripId);
+    const instantDistM =
+      cachedPolyline && cachedPolyline.length >= 2
+        ? Math.round(pointToRouteDistanceMeters({ lat, lng }, cachedPolyline).minDistanceMeters)
+        : 0;
+
+    // Broadcast location immediately to all room participants
     roomManager.broadcastToRoom(roomName, {
       v: 1,
       type: 'location',
       tripId,
       userId: ws.user.id,
-      role: ws.user.role,
+      role: effectiveRole,
       lat,
       lng,
       speed,
       heading,
       accuracy,
+      distanceM: instantDistM,
       recordedAt,
     });
 
     // Run real-time anomaly evaluation against route boundaries
     loadRouteBoundary(tripId).then((polyline) => {
+      if (polyline.length < 2) return;
       const detector = activeDetectors.get(tripId) || new TripDetectorStateMachine();
       activeDetectors.set(tripId, detector);
 
@@ -207,7 +384,6 @@ export function handleWebSocketMessage(ws: ConnectedSocket, data: Buffer | strin
           timestamp: new Date().toISOString(),
         });
 
-        // Also push to company admins room
         roomManager.broadcastToRoom(`company-admins:${ws.user.companyId}`, {
           v: 1,
           type: 'admin_alert',

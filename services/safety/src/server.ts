@@ -49,6 +49,26 @@ app.get('/safety/corridor/:tripId', async (req, res) => {
   }
 });
 
+app.get('/safety/latest/:tripId', async (req, res) => {
+  try {
+    const tripId = parseInt(req.params.tripId, 10);
+    if (!Number.isInteger(tripId) || tripId <= 0) {
+      return res.status(400).json({ error: 'INVALID_TRIP_ID', message: 'Trip ID must be a positive integer' });
+    }
+    const { loadLatestTripTelemetry } = await import('./websocket/handler');
+    const snapshot = await loadLatestTripTelemetry(tripId);
+    res.json({
+      tripId,
+      status: snapshot.tripStatus,
+      lastLocation: snapshot.lastLocation,
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      error: config.nodeEnv === 'production' ? 'Failed to fetch latest trip telemetry' : err.message,
+    });
+  }
+});
+
 export const server = http.createServer(app);
 
 // RFC 6455 WebSocket Server

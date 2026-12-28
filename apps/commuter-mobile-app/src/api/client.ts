@@ -27,10 +27,19 @@ export function getSafetyWsUrl(ticket?: string | null): string {
     base = `${wsProto}//${wsHost}/ws`;
   } else {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsHost =
-      window.location.port === '5173'
-        ? `${window.location.hostname || 'localhost'}:14400`
-        : window.location.host;
+    let wsHost = window.location.host;
+    try {
+      const apiUrl = new URL(API_BASE, window.location.origin);
+      if (apiUrl.port === '18080' || apiUrl.port === '8080') {
+        wsHost = `${apiUrl.hostname}:14400`;
+      } else if (window.location.port && window.location.port !== '80' && window.location.port !== '443') {
+        wsHost = `${window.location.hostname || 'localhost'}:14400`;
+      }
+    } catch {
+      if (window.location.port === '5173') {
+        wsHost = `${window.location.hostname || 'localhost'}:14400`;
+      }
+    }
     base = `${protocol}//${wsHost}/ws`;
   }
   return ticket ? `${base}?ticket=${encodeURIComponent(ticket)}` : base;
@@ -38,7 +47,19 @@ export function getSafetyWsUrl(ticket?: string | null): string {
 
 let inFlightRefresh: Promise<string | null> | null = null;
 
+function hydrateTabSessionFromLocal(): void {
+  if (typeof window === 'undefined') return;
+  if (!sessionStorage.getItem('access_token') && localStorage.getItem('access_token')) {
+    sessionStorage.setItem('access_token', localStorage.getItem('access_token')!);
+    const rt = localStorage.getItem('refresh_token');
+    if (rt) sessionStorage.setItem('refresh_token', rt);
+    const up = localStorage.getItem('user_profile');
+    if (up) sessionStorage.setItem('user_profile', up);
+  }
+}
+
 function getRefreshToken(): string | null {
+  hydrateTabSessionFromLocal();
   return (sessionStorage.getItem('refresh_token') || localStorage.getItem('refresh_token'))?.trim() || null;
 }
 
@@ -88,6 +109,7 @@ async function tryRefreshAccessToken(): Promise<string | null> {
 }
 
 export function getAccessToken(): string | null {
+  hydrateTabSessionFromLocal();
   // Check sessionStorage first so different tabs in the same browser maintain completely isolated employee sessions
   const storedToken = (sessionStorage.getItem('access_token') || localStorage.getItem('access_token'))?.trim();
   if (!storedToken) return null;
@@ -115,16 +137,24 @@ export function setTokens(tokens: AuthTokens, user?: User) {
 }
 
 export function clearSession() {
+  const currentSessionAccess = sessionStorage.getItem('access_token');
+  const currentLocalAccess = localStorage.getItem('access_token');
+
   sessionStorage.removeItem('access_token');
   sessionStorage.removeItem('refresh_token');
   sessionStorage.removeItem('user_profile');
 
-  localStorage.removeItem('access_token');
-  localStorage.removeItem('refresh_token');
-  localStorage.removeItem('user_profile');
+  // Only clear shared localStorage if it belongs to this same tab's session,
+  // preserving another active user session running in a parallel tab!
+  if (!currentSessionAccess || currentSessionAccess === currentLocalAccess) {
+    localStorage.removeItem('access_token');
+    localStorage.removeItem('refresh_token');
+    localStorage.removeItem('user_profile');
+  }
 }
 
 export function getCachedUser(): User | null {
+  hydrateTabSessionFromLocal();
   const raw = sessionStorage.getItem('user_profile') || localStorage.getItem('user_profile');
   if (!raw) return null;
   try {
@@ -449,6 +479,26 @@ export const safetyApi = {
       // Fallback
     }
     return [];
+  },
+
+  async getLatestTelemetry(tripId: number): Promise<{
+    tripId: number;
+    status: string;
+    lastLocation: {
+      userId: number;
+      lat: number;
+      lng: number;
+      speed: number;
+      heading: number;
+      accuracy: number;
+      recordedAt: string;
+    } | null;
+  } | null> {
+    try {
+      return await request<any>(`/safety/latest/${Number(tripId)}`);
+    } catch {
+      return null;
+    }
   },
 };
 
@@ -847,12 +897,50 @@ async getTripDetails(tripId: number): Promise<ShuttleTrip> {
   },
 };
 
+export interface RideOfferItem {
+  id: string;
+  dbId?: number;
+  userId: string;
+  userName?: string;
+  originName?: string;
+  destinationName?: string;
+  origin: { lat: number; lng: number };
+  destination: { lat: number; lng: number };
+  timeWindowStart?: string;
+  recurring?: boolean;
+  womenOnly?: boolean;
+  seatsAvailable?: number;
+  seatsTotal?: number;
+  vehicle?: string;
+  tripId?: number;
+  tripStatus?: 'scheduled' | 'boarding' | 'in_progress' | 'completed' | 'cancelled';
+  plannedPath?: { lat: number; lng: number }[];
+  matchedPassengersCount?: number;
+  matchedRiders?: {
+    userId: string;
+    name: string;
+    originName: string;
+    destinationName: string;
+    seats: number;
+  }[];
+  createdAt?: string;
+}
+
 export interface RideMatchItem {
   id?: string;
   offerId: string;
   requestId: string;
+  tripId?: number;
+  tripStatus?: 'scheduled' | 'boarding' | 'in_progress' | 'completed' | 'cancelled';
+  driverUserId?: string;
+  riderUserId?: string;
   driverName?: string;
   riderName?: string;
+  originName?: string;
+  destinationName?: string;
+  riderOriginName?: string;
+  riderDestinationName?: string;
+  timeWindowStart?: string;
   directDistanceM: number;
   detourAddedM: number;
   overlapPct: number;
@@ -862,14 +950,77 @@ export interface RideMatchItem {
   plannedPath?: { lat: number; lng: number }[];
 }
 
+export interface CarpoolTripDetails {
+  id: number;
+  kind: 'carpool';
+  offerId?: string;
+  routeName: string;
+  originName: string;
+  destinationName: string;
+  departAt?: string;
+  timeWindowStart?: string;
+  status: 'scheduled' | 'boarding' | 'in_progress' | 'completed' | 'cancelled';
+  driverUserId: number;
+  driverName: string;
+  availableSeats: number;
+  vehicle: {
+    id: number;
+    plateNo: string;
+    type: string;
+    capacity: number;
+  };
+  stops: {
+    name: string;
+    stopName: string;
+    seq: number;
+    lat: number;
+    lng: number;
+  }[];
+  plannedPath: { lat: number; lng: number }[];
+  passengers: {
+    userId: string;
+    name: string;
+    originName: string;
+    destinationName: string;
+    seats: number;
+    status: string;
+  }[];
+}
+
 export const routingApi = {
+  async computeRoute(params: {
+    origin: { lat: number; lng: number };
+    destination: { lat: number; lng: number };
+    waypoints?: { lat: number; lng: number }[];
+    algorithm?: 'dijkstra' | 'astar' | 'bidirectional';
+    mode?: 'distance' | 'time';
+  }): Promise<{
+    distanceM: number;
+    etaSeconds: number;
+    path: { lat: number; lng: number }[];
+  }> {
+    return await request<any>('/route', {
+      method: 'POST',
+      body: JSON.stringify({
+        origin: params.origin,
+        destination: params.destination,
+        ...(params.waypoints && params.waypoints.length > 0 ? { waypoints: params.waypoints } : {}),
+        algorithm: params.algorithm || 'astar',
+        mode: params.mode || 'distance',
+      }),
+    });
+  },
+
   async publishRide(payload: {
     type: 'offer' | 'request';
     userId: string;
     userName?: string;
+    originName?: string;
+    destinationName?: string;
     origin: { lat: number; lng: number };
     destination: { lat: number; lng: number };
     timeWindowStart?: string;
+    recurring?: boolean;
     womenOnly?: boolean;
     seats?: number;
     vehicle?: string;
@@ -880,9 +1031,51 @@ export const routingApi = {
     });
   },
 
+  async getRides(): Promise<{
+    offers: RideOfferItem[];
+    requests: any[];
+    myOffers: RideOfferItem[];
+    myMatches: RideMatchItem[];
+  }> {
+    try {
+      const res = await request<any>('/rides');
+      return {
+        offers: Array.isArray(res.offers) ? res.offers : [],
+        requests: Array.isArray(res.requests) ? res.requests : [],
+        myOffers: Array.isArray(res.myOffers) ? res.myOffers : [],
+        myMatches: Array.isArray(res.myMatches) ? res.myMatches : [],
+      };
+    } catch {
+      return { offers: [], requests: [], myOffers: [], myMatches: [] };
+    }
+  },
+
+  async joinRideOffer(
+    offerId: string,
+    payload?: {
+      userName?: string;
+      originName?: string;
+      destinationName?: string;
+      origin?: { lat: number; lng: number };
+      destination?: { lat: number; lng: number };
+      seats?: number;
+      womenOnly?: boolean;
+    }
+  ): Promise<{
+    message: string;
+    match: RideMatchItem;
+    tripId?: number;
+    routeBoundaryPublished?: boolean;
+  }> {
+    return await request<any>(`/rides/${encodeURIComponent(offerId)}/join`, {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    });
+  },
+
   async getMatches(rideId?: string): Promise<RideMatchItem[]> {
     try {
-      const qs = rideId ? `?rideId=${encodeURIComponent(rideId)}` : '';
+      const qs = rideId ? `?rideId=${encodeURIComponent(rideId)}` : '?mine=true';
       const res = await request<any>(`/matches${qs}`);
       return res.matches || [];
     } catch {
@@ -890,10 +1083,33 @@ export const routingApi = {
     }
   },
 
-  async confirmMatch(offerId: string, requestId: string, tripId: number = 1) {
+  async confirmMatch(offerId: string, requestId: string, tripId?: number) {
     return await request<any>('/matches/confirm', {
       method: 'POST',
-      body: JSON.stringify({ offerId, requestId, tripId }),
+      body: JSON.stringify({
+        offerId,
+        requestId,
+        ...(tripId ? { tripId } : {}),
+      }),
+    });
+  },
+
+  async getCarpoolTrip(tripId: number): Promise<CarpoolTripDetails | null> {
+    try {
+      const res = await request<any>(`/rides/trips/${Number(tripId)}`);
+      return res.trip || null;
+    } catch {
+      return null;
+    }
+  },
+
+  async updateCarpoolTripStatus(
+    tripId: number,
+    status: 'boarding' | 'in_progress' | 'completed'
+  ): Promise<{ message: string; trip: CarpoolTripDetails }> {
+    return await request<any>(`/rides/trips/${Number(tripId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
     });
   },
 };

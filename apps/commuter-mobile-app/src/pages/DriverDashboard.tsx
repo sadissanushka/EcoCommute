@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { walletApi, bookingApi } from '../api/client';
+import React, { useState, useEffect, useCallback } from 'react';
+import { walletApi, bookingApi, routingApi, RideOfferItem } from '../api/client';
 import { ShuttleTrip } from '../types';
 
 interface DriverDashboardProps {
@@ -18,42 +18,60 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
   const [reimbursementLkr, setReimbursementLkr] = useState<number>(0);
   const [co2SavedKg, setCo2SavedKg] = useState<number>(0);
   const [trips, setTrips] = useState<ShuttleTrip[]>([]);
+  const [myCarpoolOffers, setMyCarpoolOffers] = useState<RideOfferItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [selectedTripId, setSelectedTripId] = useState<number | undefined>(undefined);
+  const [startingCarpoolTripId, setStartingCarpoolTripId] = useState<number | null>(null);
+
+  const loadDriverData = useCallback(async () => {
+    try {
+      const [wallet, assignedTrips, ridesData] = await Promise.all([
+        walletApi.getBalance().catch(() => null),
+        bookingApi.getTrips({ driverId: 'me' }).catch(() => [] as ShuttleTrip[]),
+        routingApi.getRides().catch(() => ({ offers: [], requests: [], myOffers: [], myMatches: [] })),
+      ]);
+
+      if (wallet) {
+        setReimbursementLkr(wallet.balanceLkr || 0.0);
+        setCo2SavedKg(wallet.co2SavedKg || 0.0);
+      }
+
+      setMyCarpoolOffers(ridesData.myOffers || []);
+
+      if (assignedTrips && assignedTrips.length > 0) {
+        setTrips(assignedTrips.slice(0, 6));
+        setSelectedTripId((prev) => prev ?? assignedTrips[0].id);
+      } else {
+        setTrips([]);
+        if (ridesData.myOffers?.[0]?.tripId) {
+          setSelectedTripId((prev) => prev ?? ridesData.myOffers[0].tripId);
+        }
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    let isMounted = true;
-    async function loadDriverData() {
-      try {
-        const [wallet, assignedTrips] = await Promise.all([
-          walletApi.getBalance().catch(() => null),
-          bookingApi.getTrips({ driverId: 'me' }).catch(() => [] as ShuttleTrip[]),
-        ]);
-
-        if (!isMounted) return;
-
-        if (wallet) {
-          setReimbursementLkr(wallet.balanceLkr || 0.0);
-          setCo2SavedKg(wallet.co2SavedKg || 0.0);
-        }
-
-        if (assignedTrips && assignedTrips.length > 0) {
-          setTrips(assignedTrips.slice(0, 5));
-          setSelectedTripId(assignedTrips[0].id);
-        } else {
-          setTrips([]);
-          setSelectedTripId(undefined);
-        }
-      } finally {
-        if (isMounted) setLoading(false);
-      }
-    }
-
     loadDriverData();
-    return () => {
-      isMounted = false;
-    };
-  }, []);
+    const onRidesUpdated = () => loadDriverData();
+    window.addEventListener('ecocommute:rides-updated', onRidesUpdated);
+    return () => window.removeEventListener('ecocommute:rides-updated', onRidesUpdated);
+  }, [loadDriverData]);
+
+  const handleStartCarpoolOffer = async (offer: RideOfferItem) => {
+    if (!offer.tripId) return;
+    try {
+      setStartingCarpoolTripId(offer.tripId);
+      if (offer.tripStatus !== 'in_progress') {
+        await routingApi.updateCarpoolTripStatus(offer.tripId, 'in_progress');
+      }
+      await loadDriverData();
+      onNavigationClick?.(offer.tripId);
+    } finally {
+      setStartingCarpoolTripId(null);
+    }
+  };
 
   return (
     <div className="flex flex-col w-full max-w-md mx-auto px-4 pb-28 font-sans text-on-surface">
@@ -62,7 +80,9 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
         <div className="flex items-center justify-between mb-3">
           <div>
             <h1 className="text-2xl font-bold text-on-surface">Driver Dashboard</h1>
-            <p className="text-xs text-on-surface-variant font-medium">Manage your corporate carpool & shuttle community</p>
+            <p className="text-xs text-on-surface-variant font-medium">
+              Manage your corporate carpool &amp; shuttle community
+            </p>
           </div>
           <div className="bg-primary/10 p-2 rounded-full text-primary">
             <span className="material-symbols-outlined text-[28px]">eco</span>
@@ -73,13 +93,27 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
         <div className="bg-primary text-on-primary p-5 rounded-2xl shadow-lg relative overflow-hidden">
           <div className="relative z-10">
             <p className="text-xs uppercase font-semibold opacity-90 mb-1">Monthly Fuel Reimbursements</p>
-            <h2 className="text-3xl font-bold tracking-tight mb-3">LKR {reimbursementLkr.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</h2>
-            <div className="flex items-center gap-2">
-              <span className="bg-white/20 px-3 py-1 rounded-full text-xs font-semibold">{trips.length} Active Routes</span>
-              <span className="bg-white/20 px-3 py-1 rounded-full text-xs font-semibold">{co2SavedKg.toFixed(1)}kg CO₂ Saved</span>
+            <h2 className="text-3xl font-bold tracking-tight mb-3">
+              LKR{' '}
+              {reimbursementLkr.toLocaleString(undefined, {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}
+            </h2>
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="bg-white/20 px-3 py-1 rounded-full text-xs font-semibold">
+                {trips.length} Shuttles · {myCarpoolOffers.length} Carpools
+              </span>
+              <span className="bg-white/20 px-3 py-1 rounded-full text-xs font-semibold">
+                {co2SavedKg.toFixed(1)}kg CO₂ Saved
+              </span>
             </div>
           </div>
-          <svg className="absolute -right-4 -bottom-4 w-40 h-40 opacity-15 text-white pointer-events-none" fill="currentColor" viewBox="0 0 200 200">
+          <svg
+            className="absolute -right-4 -bottom-4 w-40 h-40 opacity-15 text-white pointer-events-none"
+            fill="currentColor"
+            viewBox="0 0 200 200"
+          >
             <path d="M40,100 C40,40 100,40 100,40 C100,40 160,40 160,100 C160,160 100,160 100,160 C100,160 40,160 40,100"></path>
           </svg>
         </div>
@@ -96,7 +130,7 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
               <span className="material-symbols-outlined text-[24px]">add</span>
             </div>
             <div className="text-left">
-              <p className="font-bold text-sm text-on-surface">Publish a Ride</p>
+              <p className="font-bold text-sm text-on-surface">Publish a Carpool Ride</p>
               <p className="text-xs text-on-surface-variant">Share your commute and split fuel costs</p>
             </div>
           </div>
@@ -137,10 +171,92 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
         </button>
       </div>
 
-      {/* Upcoming Assigned Trips */}
+      {/* Published Carpool Ride Offers */}
+      {myCarpoolOffers.length > 0 && (
+        <div className="space-y-3 mb-5">
+          <div className="flex items-center justify-between px-1">
+            <h3 className="text-sm font-bold text-on-surface uppercase tracking-wider">
+              Published Carpool Rides ({myCarpoolOffers.length})
+            </h3>
+            <span className="text-[11px] text-primary font-bold">Live GPS Enabled</span>
+          </div>
+
+          {myCarpoolOffers.map((offer) => {
+            const isLive = offer.tripStatus === 'in_progress';
+            const isDone = offer.tripStatus === 'completed';
+            return (
+              <div
+                key={offer.id}
+                className={`bg-surface-container-lowest p-4 rounded-2xl border flex flex-col gap-3 ${
+                  isLive ? 'border-emerald-500 shadow-md' : 'border-outline-variant/30'
+                }`}
+              >
+                <div className="flex justify-between items-start gap-2">
+                  <div>
+                    <span className="text-xs font-bold text-primary uppercase tracking-wider">
+                      {offer.timeWindowStart || '08:15'} • Carpool #{offer.tripId}
+                    </span>
+                    <div className="flex items-center gap-2 text-[11px] text-on-surface-variant mt-0.5 font-medium">
+                      <span>{offer.seatsAvailable} Seats Left</span>
+                      <span>•</span>
+                      <span>{offer.matchedRiders?.length || 0} Matched Rider(s)</span>
+                    </div>
+                  </div>
+                  <span
+                    className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase ${
+                      isLive
+                        ? 'bg-emerald-600 text-white animate-pulse'
+                        : isDone
+                          ? 'bg-slate-200 text-slate-700'
+                          : 'bg-secondary-fixed text-on-secondary-fixed'
+                    }`}
+                  >
+                    {isLive ? 'Live · En Route' : offer.tripStatus || 'scheduled'}
+                  </span>
+                </div>
+
+                <div className="text-xs font-bold text-on-surface">
+                  {offer.originName} → {offer.destinationName}
+                </div>
+
+                {offer.matchedRiders && offer.matchedRiders.length > 0 && (
+                  <div className="text-[11px] bg-surface-container-low px-3 py-2 rounded-xl text-on-surface-variant">
+                    Matched passengers:{' '}
+                    <strong className="text-on-surface">
+                      {offer.matchedRiders.map((r) => r.name).join(', ')}
+                    </strong>
+                  </div>
+                )}
+
+                {!isDone && offer.tripId && (
+                  <button
+                    type="button"
+                    disabled={startingCarpoolTripId === offer.tripId}
+                    onClick={() => handleStartCarpoolOffer(offer)}
+                    className="w-full py-2.5 rounded-xl bg-primary text-on-primary text-xs font-bold hover:brightness-110 transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">
+                      {isLive ? 'navigation' : 'play_arrow'}
+                    </span>
+                    <span>
+                      {startingCarpoolTripId === offer.tripId
+                        ? 'Starting...'
+                        : isLive
+                          ? 'Resume Live Navigation (Sharing GPS)'
+                          : 'Start Ride & Share Live Location'}
+                    </span>
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Upcoming Assigned Shuttle Trips */}
       <div className="space-y-3 mb-4">
         <div className="flex items-center justify-between px-1">
-          <h3 className="text-sm font-bold text-on-surface uppercase tracking-wider">Assigned Trips</h3>
+          <h3 className="text-sm font-bold text-on-surface uppercase tracking-wider">Assigned Shuttle Trips</h3>
           <span className="text-[11px] text-primary font-bold">Real-Time Sync</span>
         </div>
 
@@ -160,7 +276,13 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
               <div className="flex justify-between items-start">
                 <div>
                   <span className="text-xs font-bold text-primary uppercase tracking-wider">
-                    {trip.departAt ? new Date(trip.departAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Scheduled'} • {trip.routeName}
+                    {trip.departAt
+                      ? new Date(trip.departAt).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })
+                      : 'Scheduled'}{' '}
+                    • {trip.routeName}
                   </span>
                   <div className="flex items-center gap-1 text-[11px] text-on-surface-variant mt-0.5 font-medium">
                     <span className="material-symbols-outlined text-[15px]">group</span>
@@ -219,7 +341,7 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
         )}
       </div>
 
-      {/* Vehicle Details & Turn Navigation (only shown when real vehicle assigned) */}
+      {/* Vehicle Details & Turn Navigation */}
       {trips[0]?.vehicle && (
         <div className="bg-surface-container-low p-4 rounded-2xl flex items-center justify-between border border-outline-variant/30">
           <div className="flex items-center gap-3">

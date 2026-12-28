@@ -323,24 +323,41 @@ CREATE INDEX IF NOT EXISTS idx_road_edges_geom ON road_edges USING GIST(geom);
 CREATE TABLE IF NOT EXISTS ride_offers (
   id BIGSERIAL PRIMARY KEY,
   user_id BIGINT NOT NULL,
+  user_name TEXT,
+  origin_name TEXT,
+  destination_name TEXT,
   origin GEOMETRY(Point, 4326) NOT NULL,
   destination GEOMETRY(Point, 4326) NOT NULL,
   time_window_start TIMESTAMPTZ,
   time_window_end TIMESTAMPTZ,
+  time_label TEXT,
   recurring BOOLEAN DEFAULT false,
   women_only BOOLEAN DEFAULT false,
+  seats_available INT NOT NULL DEFAULT 3,
+  seats_total INT NOT NULL DEFAULT 3,
+  vehicle TEXT,
+  trip_id BIGINT REFERENCES core.trips(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'open',
   created_at TIMESTAMPTZ DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_ride_offers_origin ON ride_offers USING GIST(origin);
 CREATE INDEX IF NOT EXISTS idx_ride_offers_destination ON ride_offers USING GIST(destination);
+CREATE INDEX IF NOT EXISTS idx_ride_offers_trip_id ON ride_offers(trip_id);
 
 CREATE TABLE IF NOT EXISTS ride_requests (
   id BIGSERIAL PRIMARY KEY,
   user_id BIGINT NOT NULL,
+  user_name TEXT,
+  origin_name TEXT,
+  destination_name TEXT,
   origin GEOMETRY(Point, 4326) NOT NULL,
   destination GEOMETRY(Point, 4326) NOT NULL,
   time_window_start TIMESTAMPTZ,
   time_window_end TIMESTAMPTZ,
+  time_label TEXT,
+  women_only BOOLEAN NOT NULL DEFAULT false,
+  seats_needed INT NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'open',
   created_at TIMESTAMPTZ DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_ride_requests_origin ON ride_requests USING GIST(origin);
@@ -350,11 +367,15 @@ CREATE TABLE IF NOT EXISTS matches (
   id BIGSERIAL PRIMARY KEY,
   offer_id BIGINT REFERENCES ride_offers(id) ON DELETE CASCADE,
   request_id BIGINT REFERENCES ride_requests(id) ON DELETE CASCADE,
+  trip_id BIGINT REFERENCES core.trips(id) ON DELETE SET NULL,
   overlap_pct FLOAT,
   detour_added_m FLOAT,
+  direct_distance_m FLOAT,
+  co2_saved_kg FLOAT,
   status TEXT DEFAULT 'proposed',          -- proposed | confirmed | rejected
   created_at TIMESTAMPTZ DEFAULT now()
 );
+CREATE UNIQUE INDEX IF NOT EXISTS uq_matches_offer_request ON matches(offer_id, request_id);
 
 -- Helper function: Snap Point to Nearest Road Node
 CREATE OR REPLACE FUNCTION snap_to_nearest_road_node(

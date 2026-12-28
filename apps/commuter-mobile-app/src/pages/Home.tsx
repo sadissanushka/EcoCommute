@@ -1,12 +1,22 @@
 import React, { useState, useEffect } from 'react';
 import { User, getFriendlyFirstName, MyBooking, ShuttleTrip } from '../types';
-import { bookingApi, safetyApi, walletApi } from '../api/client';
+import {
+  bookingApi,
+  routingApi,
+  safetyApi,
+  walletApi,
+  RideMatchItem,
+  RideOfferItem,
+} from '../api/client';
 import { SharedRouteMap, MapCoordinate } from '../components/SharedRouteMap';
 
 interface HomeProps {
   user: User | null;
   onNavigateToBook: () => void;
+  onNavigateToCarpool: () => void;
+  onOpenPublishModal: () => void;
   onNavigateToTracking: (tripId: number) => void;
+  onNavigateToDriverNav?: (tripId: number) => void;
   onNavigateToWallet: () => void;
   onNavigateToSos: () => void;
   onNavigateToPass: () => void;
@@ -16,16 +26,22 @@ interface HomeProps {
 export const Home: React.FC<HomeProps> = ({
   user,
   onNavigateToBook,
+  onNavigateToCarpool,
+  onOpenPublishModal,
   onNavigateToTracking,
+  onNavigateToDriverNav,
   onNavigateToWallet,
   onNavigateToPass,
   onNavigateToDriver,
 }) => {
   const firstName = getFriendlyFirstName(user?.fullName);
+  const currentUserId = String(user?.id || '');
 
   const [co2SavedKg, setCo2SavedKg] = useState<number>(0);
   const [balanceLkr, setBalanceLkr] = useState<number>(0);
   const [upcomingBooking, setUpcomingBooking] = useState<MyBooking | null>(null);
+  const [activeCarpoolMatch, setActiveCarpoolMatch] = useState<RideMatchItem | null>(null);
+  const [myActiveOffer, setMyActiveOffer] = useState<RideOfferItem | null>(null);
   const [nextScheduledTrip, setNextScheduledTrip] = useState<ShuttleTrip | null>(null);
   const [corridorPath, setCorridorPath] = useState<MapCoordinate[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -35,10 +51,11 @@ export const Home: React.FC<HomeProps> = ({
 
     async function loadHomeData() {
       try {
-        const [walletData, bookings, trips] = await Promise.all([
+        const [walletData, bookings, trips, ridesData] = await Promise.all([
           walletApi.getBalance().catch(() => null),
           bookingApi.getMyBookings().catch(() => [] as MyBooking[]),
           bookingApi.getTrips().catch(() => [] as ShuttleTrip[]),
+          routingApi.getRides().catch(() => ({ offers: [], requests: [], myOffers: [], myMatches: [] })),
         ]);
 
         if (!isMounted) return;
@@ -48,15 +65,34 @@ export const Home: React.FC<HomeProps> = ({
           setCo2SavedKg(walletData.co2SavedKg ?? 0);
         }
 
+        const passengerMatches = (ridesData.myMatches || []).filter(
+          (m) => String(m.riderUserId) === currentUserId && m.tripStatus !== 'completed'
+        );
+        const livePassengerMatch =
+          passengerMatches.find((m) => m.tripStatus === 'in_progress') || passengerMatches[0] || null;
+        setActiveCarpoolMatch(livePassengerMatch);
+
+        const openMyOffer =
+          (ridesData.myOffers || []).find((o) => o.tripStatus === 'in_progress') ||
+          (ridesData.myOffers || []).find((o) => o.tripStatus !== 'completed') ||
+          null;
+        setMyActiveOffer(openMyOffer);
+
         let resolvedTripId: number | null = null;
+        if (livePassengerMatch?.tripId) {
+          resolvedTripId = livePassengerMatch.tripId;
+        }
+
         if (bookings && bookings.length > 0) {
           const active = bookings.find(
             (b) => b.status === 'confirmed' || b.status === 'boarded'
           );
           const chosen = active || bookings[0];
           setUpcomingBooking(chosen);
-          resolvedTripId = chosen.tripId;
-        } else if (trips && trips.length > 0) {
+          if (!resolvedTripId) {
+            resolvedTripId = chosen.tripId;
+          }
+        } else if (!resolvedTripId && trips && trips.length > 0) {
           resolvedTripId = trips[0].id;
         }
 
@@ -68,6 +104,12 @@ export const Home: React.FC<HomeProps> = ({
           const coords = await safetyApi.getCorridor(resolvedTripId).catch(() => []);
           if (isMounted && Array.isArray(coords) && coords.length > 0) {
             setCorridorPath(coords);
+          } else if (
+            isMounted &&
+            livePassengerMatch?.plannedPath &&
+            livePassengerMatch.plannedPath.length >= 2
+          ) {
+            setCorridorPath(livePassengerMatch.plannedPath);
           }
         }
       } finally {
@@ -76,26 +118,43 @@ export const Home: React.FC<HomeProps> = ({
     }
 
     loadHomeData();
-
+    const poll = setInterval(loadHomeData, 6000);
     return () => {
       isMounted = false;
+      clearInterval(poll);
     };
-  }, []);
+  }, [currentUserId]);
 
   const formatDeparture = (dateStr?: string) => {
-    if (!dateStr) return 'No scheduled departure';
+    if (!dateStr) return 'Scheduled today';
     try {
       const d = new Date(dateStr);
+      if (Number.isNaN(d.getTime())) return dateStr;
       return `${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · ${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}`;
     } catch {
-      return 'Schedule unavailable';
+      return dateStr;
     }
   };
 
-  const targetTripId = upcomingBooking?.tripId || nextScheduledTrip?.id || 0;
-  const originDisplay = upcomingBooking?.originName || nextScheduledTrip?.originName || 'Choose pickup stop';
-  const destDisplay = upcomingBooking?.destinationName || nextScheduledTrip?.destinationName || 'Browse shuttles';
-  const routeNameDisplay = upcomingBooking?.routeName || nextScheduledTrip?.routeName || 'No active trip selected';
+  const targetTripId =
+    activeCarpoolMatch?.tripId || upcomingBooking?.tripId || nextScheduledTrip?.id || 0;
+  const originDisplay =
+    activeCarpoolMatch?.riderOriginName ||
+    activeCarpoolMatch?.originName ||
+    upcomingBooking?.originName ||
+    nextScheduledTrip?.originName ||
+    'Choose pickup stop';
+  const destDisplay =
+    activeCarpoolMatch?.riderDestinationName ||
+    activeCarpoolMatch?.destinationName ||
+    upcomingBooking?.destinationName ||
+    nextScheduledTrip?.destinationName ||
+    'Browse shuttles';
+  const routeNameDisplay = activeCarpoolMatch
+    ? `Carpool with ${activeCarpoolMatch.driverName || 'Colleague'}`
+    : upcomingBooking?.routeName || nextScheduledTrip?.routeName || 'No active trip selected';
+
+  const isCarpoolLive = activeCarpoolMatch?.tripStatus === 'in_progress';
 
   return (
     <div className="flex flex-col w-full max-w-md mx-auto px-4 pb-24 gap-4 font-sans">
@@ -110,18 +169,54 @@ export const Home: React.FC<HomeProps> = ({
           <p className="text-xs text-on-surface-variant flex items-center gap-1.5">
             <span className="material-symbols-outlined text-primary text-[18px]">eco</span>
             <span>
-              <span className="font-mono font-semibold text-primary font-tabular">{co2SavedKg.toFixed(1)} kg</span>{' '}
+              <span className="font-mono font-semibold text-primary font-tabular">
+                {co2SavedKg.toFixed(1)} kg
+              </span>{' '}
               CO₂ avoided this month on shared transit.
             </span>
           </p>
         )}
       </section>
 
-      {/* Next Ride Spotlight */}
+      {/* Active Published Carpool Banner for Ride Host */}
+      {myActiveOffer && myActiveOffer.tripId && (
+        <div className="bg-surface-container-lowest border border-primary/35 rounded-2xl p-3.5 shadow-sm flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-primary/10 text-primary">
+                {myActiveOffer.tripStatus === 'in_progress' ? 'Your Ride Is Live' : 'Your Published Ride'}
+              </span>
+              <span className="text-[11px] text-on-surface-variant font-medium">
+                {myActiveOffer.matchedRiders?.length || 0} matched
+              </span>
+            </div>
+            <p className="text-xs font-bold text-on-surface truncate mt-1">
+              {myActiveOffer.originName} → {myActiveOffer.destinationName}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              if (myActiveOffer.tripStatus !== 'in_progress') {
+                await routingApi
+                  .updateCarpoolTripStatus(myActiveOffer.tripId!, 'in_progress')
+                  .catch(() => {});
+              }
+              onNavigateToDriverNav?.(myActiveOffer.tripId!);
+            }}
+            className="px-3 py-2 rounded-xl bg-primary text-on-primary text-xs font-bold shrink-0 cursor-pointer flex items-center gap-1"
+          >
+            <span className="material-symbols-outlined text-[15px]">navigation</span>
+            <span>{myActiveOffer.tripStatus === 'in_progress' ? 'Live Nav' : 'Start Ride'}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Next Ride / Active Carpool Spotlight */}
       {loading ? (
         <div
           className="bg-primary-container rounded-2xl p-4 shadow-md h-44 flex flex-col justify-between animate-pulse"
-          aria-label="Loading next shuttle"
+          aria-label="Loading next commute"
         >
           <div className="space-y-2">
             <div className="h-3 w-28 rounded bg-on-primary-container/25" />
@@ -142,16 +237,31 @@ export const Home: React.FC<HomeProps> = ({
           <div className="flex flex-col gap-3">
             <div className="flex justify-between items-start gap-3">
               <div className="min-w-0">
-                <span className="text-xs font-medium text-on-primary-container/85">
-                  {upcomingBooking ? 'Confirmed commute' : 'Next shuttle'}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-medium text-on-primary-container/85">
+                    {activeCarpoolMatch
+                      ? 'Matched Carpool Ride'
+                      : upcomingBooking
+                        ? 'Confirmed commute'
+                        : 'Next shuttle'}
+                  </span>
+                  {isCarpoolLive && (
+                    <span className="px-2 py-0.5 rounded-full bg-white text-emerald-800 text-[10px] font-extrabold animate-pulse">
+                      RIDER STARTED · LIVE
+                    </span>
+                  )}
+                </div>
                 <div className="font-display font-tabular text-xl font-bold mt-0.5 leading-snug tracking-tight">
-                  {formatDeparture(upcomingBooking?.departAt || nextScheduledTrip?.departAt)}
+                  {activeCarpoolMatch
+                    ? isCarpoolLive
+                      ? 'En Route Now · Live GPS'
+                      : activeCarpoolMatch.timeWindowStart || 'Confirmed Match'
+                    : formatDeparture(upcomingBooking?.departAt || nextScheduledTrip?.departAt)}
                 </div>
               </div>
               <div className="bg-surface-container-lowest/20 p-2 rounded-xl shrink-0">
                 <span className="material-symbols-outlined text-on-primary-container text-[22px]">
-                  directions_bus
+                  {activeCarpoolMatch ? 'directions_car' : 'directions_bus'}
                 </span>
               </div>
             </div>
@@ -173,13 +283,78 @@ export const Home: React.FC<HomeProps> = ({
                 {routeNameDisplay}
               </span>
               <span className="bg-surface-container-lowest text-primary px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 shrink-0 shadow-sm">
-                <span>Track shuttle</span>
+                <span>{activeCarpoolMatch ? 'See rider location' : 'Track shuttle'}</span>
                 <span className="material-symbols-outlined text-[15px]">radar</span>
               </span>
             </div>
           </div>
         </button>
       )}
+
+      {/* Primary Quick Actions (2x2 Grid: Shuttle, Carpool Match, Publish Ride, Wallet) */}
+      <section className="grid grid-cols-2 gap-3" aria-label="Quick actions">
+        <button
+          type="button"
+          onClick={onNavigateToBook}
+          className="text-left bg-surface-container-low p-3.5 rounded-xl flex flex-col gap-2 border border-outline-variant/25 hover:bg-surface-container-high active:scale-[0.98] transition-colors cursor-pointer"
+        >
+          <div className="w-9 h-9 rounded-full bg-primary/10 flex items-center justify-center text-primary">
+            <span className="material-symbols-outlined text-[20px]">directions_bus</span>
+          </div>
+          <div>
+            <div className="text-sm font-semibold text-on-surface">Find shuttle</div>
+            <div className="text-xs text-on-surface-variant">Route map &amp; seats</div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={onNavigateToCarpool}
+          className="text-left bg-surface-container-low p-3.5 rounded-xl flex flex-col gap-2 border border-outline-variant/25 hover:bg-surface-container-high active:scale-[0.98] transition-colors cursor-pointer"
+        >
+          <div className="w-9 h-9 rounded-full bg-secondary/10 flex items-center justify-center text-secondary">
+            <span className="material-symbols-outlined text-[20px]">diversity_3</span>
+          </div>
+          <div>
+            <div className="text-sm font-semibold text-on-surface">Carpool match</div>
+            <div className="text-xs text-on-surface-variant">Find or join rides</div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenPublishModal}
+          className="text-left bg-surface-container-low p-3.5 rounded-xl flex flex-col gap-2 border border-outline-variant/25 hover:bg-surface-container-high active:scale-[0.98] transition-colors cursor-pointer"
+        >
+          <div className="w-9 h-9 rounded-full bg-primary/10 flex items-center justify-center text-primary">
+            <span className="material-symbols-outlined text-[20px]">add_road</span>
+          </div>
+          <div>
+            <div className="text-sm font-semibold text-on-surface">Publish a ride</div>
+            <div className="text-xs text-on-surface-variant">Offer carpool seats</div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={onNavigateToWallet}
+          className="text-left bg-surface-container-low p-3.5 rounded-xl flex flex-col gap-2 border border-outline-variant/25 hover:bg-surface-container-high active:scale-[0.98] transition-colors cursor-pointer"
+        >
+          <div className="w-9 h-9 rounded-full bg-secondary/10 flex items-center justify-center text-secondary">
+            <span className="material-symbols-outlined text-[20px]">account_balance_wallet</span>
+          </div>
+          <div>
+            <div className="text-sm font-semibold text-on-surface">Wallet</div>
+            {loading ? (
+              <div className="h-3.5 w-20 mt-1 rounded bg-surface-container-high animate-pulse" aria-hidden="true" />
+            ) : (
+              <div className="text-xs text-on-surface-variant font-mono font-tabular">
+                LKR {balanceLkr.toFixed(2)}
+              </div>
+            )}
+          </div>
+        </button>
+      </section>
 
       {/* Corporate Commute Pass */}
       <button
@@ -208,43 +383,6 @@ export const Home: React.FC<HomeProps> = ({
         </span>
       </button>
 
-      {/* Primary Quick Actions */}
-      <section className="grid grid-cols-2 gap-3" aria-label="Quick actions">
-        <button
-          type="button"
-          onClick={onNavigateToBook}
-          className="text-left bg-surface-container-low p-3.5 rounded-xl flex flex-col gap-2.5 border border-outline-variant/25 hover:bg-surface-container-high active:scale-[0.98] transition-colors cursor-pointer"
-        >
-          <div className="w-9 h-9 rounded-full bg-primary/10 flex items-center justify-center text-primary">
-            <span className="material-symbols-outlined text-[20px]">add_circle</span>
-          </div>
-          <div>
-            <div className="text-sm font-semibold text-on-surface">Book shuttle</div>
-            <div className="text-xs text-on-surface-variant">Reserve a seat</div>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={onNavigateToWallet}
-          className="text-left bg-surface-container-low p-3.5 rounded-xl flex flex-col gap-2.5 border border-outline-variant/25 hover:bg-surface-container-high active:scale-[0.98] transition-colors cursor-pointer"
-        >
-          <div className="w-9 h-9 rounded-full bg-secondary/10 flex items-center justify-center text-secondary">
-            <span className="material-symbols-outlined text-[20px]">account_balance_wallet</span>
-          </div>
-          <div>
-            <div className="text-sm font-semibold text-on-surface">Wallet</div>
-            {loading ? (
-              <div className="h-3.5 w-20 mt-1 rounded bg-surface-container-high animate-pulse" aria-hidden="true" />
-            ) : (
-              <div className="text-xs text-on-surface-variant font-mono font-tabular">
-                LKR {balanceLkr.toFixed(2)}
-              </div>
-            )}
-          </div>
-        </button>
-      </section>
-
       {/* Driver Mode (Driver & Admin only) */}
       {onNavigateToDriver && (user?.role === 'driver' || user?.role === 'admin') && (
         <button
@@ -264,7 +402,7 @@ export const Home: React.FC<HomeProps> = ({
                 </span>
               </div>
               <span className="text-xs text-on-surface-variant truncate">
-                Publish rides, board passengers & start navigation
+                Publish rides, board passengers &amp; start navigation
               </span>
             </div>
           </div>
@@ -286,12 +424,19 @@ export const Home: React.FC<HomeProps> = ({
             markers={
               corridorPath.length >= 2
                 ? [
-                    { lat: corridorPath[0].lat, lng: corridorPath[0].lng, label: originDisplay, color: '#15803d' },
+                    {
+                      lat: corridorPath[0].lat,
+                      lng: corridorPath[0].lng,
+                      label: 'A',
+                      title: originDisplay,
+                      color: '#15803d',
+                    },
                     {
                       lat: corridorPath[corridorPath.length - 1].lat,
                       lng: corridorPath[corridorPath.length - 1].lng,
-                      label: destDisplay,
-                      color: '#005db7',
+                      label: 'B',
+                      title: destDisplay,
+                      color: '#ba1a1a',
                     },
                   ]
                 : []
@@ -302,7 +447,7 @@ export const Home: React.FC<HomeProps> = ({
         <div className="px-3.5 py-2.5 bg-surface-container-lowest border-t border-outline-variant/20 flex items-center justify-between gap-2">
           <div className="min-w-0">
             <span className="text-xs font-medium text-primary block">
-              Live shuttle location
+              {activeCarpoolMatch ? 'Live carpool route' : 'Live shuttle route'}
             </span>
             <div className="text-sm font-semibold text-on-surface truncate">{routeNameDisplay}</div>
           </div>

@@ -1,4 +1,3 @@
-
 import React, { useState, useEffect, useCallback } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { App as CapacitorApp } from '@capacitor/app';
@@ -113,7 +112,7 @@ export const App: React.FC = () => {
       return;
     }
     if (viewMode === 'start-ride' || viewMode === 'scan-pass' || viewMode === 'driver-nav') {
-      setViewMode(isDriverOrAdmin ? 'driver' : 'home');
+      setViewMode(isDriverOrAdmin ? 'driver' : 'rides');
       return;
     }
     if (viewMode === 'seats') {
@@ -207,8 +206,10 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    const driverOnlyViews: ViewMode[] = ['driver', 'start-ride', 'scan-pass', 'driver-nav'];
-    if (currentUser && !isDriverOrAdmin && driverOnlyViews.includes(viewMode)) {
+    // 'driver' and 'scan-pass' are shuttle-driver/admin tools;
+    // 'driver-nav' and 'start-ride' are also accessible to employees hosting their own carpool ride!
+    const strictDriverOnlyViews: ViewMode[] = ['driver', 'scan-pass'];
+    if (currentUser && !isDriverOrAdmin && strictDriverOnlyViews.includes(viewMode)) {
       setViewMode('home');
       return;
     }
@@ -224,7 +225,6 @@ export const App: React.FC = () => {
 
   const handleLoginSuccess = (user: User) => {
     setCurrentUser(user);
-    // Unverified employees must finish corporate email OTP before using the app.
     setViewMode(user.verified ? 'home' : 'verify-email');
   };
 
@@ -254,7 +254,6 @@ export const App: React.FC = () => {
       <div className="relative w-full min-h-screen bg-surface">
         <Register
           onSuccess={(user) => {
-            // Registration keeps the new session; continue straight to email verification.
             setRegistrationNotice(null);
             setCurrentUser(user);
             setViewMode(user.verified ? 'home' : 'verify-email');
@@ -265,7 +264,7 @@ export const App: React.FC = () => {
     );
   }
 
-  // Signed in but corporate email not yet verified: this is the only screen available.
+  // Signed in but corporate email not yet verified
   if (currentUser && !currentUser.verified) {
     return (
       <div className="relative w-full min-h-screen bg-surface">
@@ -284,10 +283,9 @@ export const App: React.FC = () => {
     );
   }
 
-  // Commuter Hub and Auxiliary Flows
   return (
     <div className="min-h-screen bg-surface flex flex-col font-sans">
-      {/* Header with Screen Title and User Profile / Logout */}
+      {/* Header with Screen Title and User Profile / Settings */}
       <header className="fixed top-0 w-full z-40 bg-surface/85 backdrop-blur-xl pt-safe shadow-[0_1px_8px_rgba(0,0,0,0.04)] border-b border-surface-container-high/50">
         <div className="h-16 px-4 flex items-center justify-between max-w-lg mx-auto">
           <div className="flex items-center gap-2">
@@ -309,39 +307,40 @@ export const App: React.FC = () => {
             <span className="font-bold text-base text-on-surface">
               {viewMode === 'booking'
                 ? 'Find Your Shuttle'
-                : viewMode === 'seats'
-                  ? 'Seat Selection'
-                  : viewMode === 'driver'
-                    ? 'Driver Dashboard'
-                    : viewMode === 'start-ride'
-                      ? 'Start Active Ride'
-                      : viewMode === 'scan-pass'
-                        ? 'Scan Passenger Pass'
-                        : viewMode === 'driver-nav'
-                          ? 'Driver HUD Navigation'
-                          : viewMode === 'tracking'
-                            ? 'Live Telematics'
-                            : viewMode === 'sos'
-                              ? 'Emergency SOS'
-                              : viewMode === 'wallet'
-                                ? 'Wallet & ESG'
-                                : viewMode === 'bookings'
-                                  ? 'My Bookings'
-                                  : viewMode === 'pass'
-                                    ? 'Corporate Pass'
-                                    : viewMode === 'settings'
-                                      ? settingsSubView === 'personal-info'
-                                        ? 'Personal Info'
-                                        : 'Settings'
-                                      : viewMode === 'preferences'
-                                        ? 'Commute Preferences'
-                                        : 'Home'}
+                : viewMode === 'rides'
+                  ? 'Carpool & Ride Match'
+                  : viewMode === 'seats'
+                    ? 'Seat Selection'
+                    : viewMode === 'driver'
+                      ? 'Driver Dashboard'
+                      : viewMode === 'start-ride'
+                        ? 'Start Active Ride'
+                        : viewMode === 'scan-pass'
+                          ? 'Scan Passenger Pass'
+                          : viewMode === 'driver-nav'
+                            ? 'Live Ride Navigation'
+                            : viewMode === 'tracking'
+                              ? 'Live Telematics'
+                              : viewMode === 'sos'
+                                ? 'Emergency SOS'
+                                : viewMode === 'wallet'
+                                  ? 'Wallet & ESG'
+                                  : viewMode === 'bookings'
+                                    ? 'My Rides & Bookings'
+                                    : viewMode === 'pass'
+                                      ? 'Corporate Pass'
+                                      : viewMode === 'settings'
+                                        ? settingsSubView === 'personal-info'
+                                          ? 'Personal Info'
+                                          : 'Settings'
+                                        : viewMode === 'preferences'
+                                          ? 'Commute Preferences'
+                                          : 'Home'}
             </span>
           </div>
 
           {/* Right Header: Profile Avatar and Settings Gear Button */}
           <div className="flex items-center gap-2">
-            {/* Profile Avatar Pill */}
             <button
               type="button"
               onClick={() => setViewMode('settings')}
@@ -362,9 +361,7 @@ export const App: React.FC = () => {
                   : 'text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface'
               }`}
             >
-              <span className="material-symbols-outlined text-[22px]">
-                settings
-              </span>
+              <span className="material-symbols-outlined text-[22px]">settings</span>
             </button>
           </div>
         </div>
@@ -376,9 +373,15 @@ export const App: React.FC = () => {
           <Home
             user={currentUser}
             onNavigateToBook={() => setViewMode('booking')}
+            onNavigateToCarpool={() => setViewMode('rides')}
+            onOpenPublishModal={() => setShowPublishModal(true)}
             onNavigateToTracking={(tripId) => {
-              setSelectedTripId(tripId);
+              if (tripId) setSelectedTripId(tripId);
               setViewMode('tracking');
+            }}
+            onNavigateToDriverNav={(tripId) => {
+              setSelectedTripId(tripId);
+              setViewMode('driver-nav');
             }}
             onNavigateToWallet={() => setViewMode('wallet')}
             onNavigateToSos={() => setViewMode('sos')}
@@ -396,6 +399,7 @@ export const App: React.FC = () => {
             }}
             onNavigateHome={() => setViewMode('home')}
             onNavigateToBookings={() => setViewMode('bookings')}
+            onNavigateToCarpool={() => setViewMode('rides')}
           />
         )}
 
@@ -418,6 +422,7 @@ export const App: React.FC = () => {
             }}
             onNavigateHome={() => setViewMode('home')}
             onNavigateToBookings={() => setViewMode('bookings')}
+            onNavigateToCarpool={() => setViewMode('rides')}
           />
         )}
 
@@ -430,11 +435,21 @@ export const App: React.FC = () => {
           />
         )}
 
-        {viewMode === 'sos' && (
-          <EmergencySos onBack={() => setViewMode('home')} />
-        )}
+        {viewMode === 'sos' && <EmergencySos onBack={() => setViewMode('home')} />}
 
-        {viewMode === 'rides' && <RideMatching user={currentUser} />}
+        {viewMode === 'rides' && (
+          <RideMatching
+            user={currentUser}
+            onStartCarpoolRide={(tripId) => {
+              setSelectedTripId(tripId);
+              setViewMode('driver-nav');
+            }}
+            onTrackCarpoolRide={(tripId) => {
+              setSelectedTripId(tripId);
+              setViewMode('tracking');
+            }}
+          />
+        )}
 
         {viewMode === 'wallet' && <Wallet />}
 
@@ -443,6 +458,15 @@ export const App: React.FC = () => {
             user={currentUser}
             onBack={() => setViewMode('home')}
             onNavigateToFindShuttle={() => setViewMode('booking')}
+            onNavigateToCarpool={() => setViewMode('rides')}
+            onTrackTrip={(tripId) => {
+              setSelectedTripId(tripId);
+              setViewMode('tracking');
+            }}
+            onStartCarpoolNav={(tripId) => {
+              setSelectedTripId(tripId);
+              setViewMode('driver-nav');
+            }}
           />
         )}
 
@@ -464,11 +488,11 @@ export const App: React.FC = () => {
           />
         )}
 
-        {viewMode === 'start-ride' && isDriverOrAdmin && (
+        {viewMode === 'start-ride' && (
           <StartRide
             tripId={selectedTripId ?? undefined}
-            onBack={() => setViewMode('driver')}
-            onScanPassClick={() => setViewMode('scan-pass')}
+            onBack={() => setViewMode(isDriverOrAdmin ? 'driver' : 'rides')}
+            onScanPassClick={isDriverOrAdmin ? () => setViewMode('scan-pass') : undefined}
             onNavigationClick={() => setViewMode('driver-nav')}
           />
         )}
@@ -481,10 +505,10 @@ export const App: React.FC = () => {
           />
         )}
 
-        {viewMode === 'driver-nav' && isDriverOrAdmin && (
+        {viewMode === 'driver-nav' && (
           <ActiveDriverNavigation
-            onBack={() => setViewMode('driver')}
-            onScanPassClick={() => setViewMode('scan-pass')}
+            onBack={() => setViewMode(isDriverOrAdmin ? 'driver' : 'rides')}
+            onScanPassClick={isDriverOrAdmin ? () => setViewMode('scan-pass') : undefined}
             tripId={selectedTripId ?? undefined}
           />
         )}
@@ -520,93 +544,94 @@ export const App: React.FC = () => {
       <PublishRideModal
         isOpen={showPublishModal}
         onClose={() => setShowPublishModal(false)}
-        onPublished={() => {
-          setViewMode('driver');
+        onPublished={(data) => {
+          if (data?.tripId) {
+            setSelectedTripId(Number(data.tripId));
+          }
+          setViewMode(isDriverOrAdmin ? 'driver' : 'rides');
         }}
       />
 
       {/* Floating Bottom Navigation */}
       <nav className="fixed bottom-0 left-0 right-0 z-40 bg-surface/90 backdrop-blur-xl border-t border-outline-variant/30 pb-safe shadow-[0_-2px_12px_rgba(0,0,0,0.05)]">
-        <div className="flex items-center justify-around h-16 max-w-lg mx-auto px-2">
+        <div className="flex items-center justify-around h-16 max-w-lg mx-auto px-1">
           <button
             onClick={() => setViewMode('home')}
-            className={`flex-1 flex flex-col items-center justify-center py-1 transition-all ${viewMode === 'home'
-              ? 'text-primary font-bold'
-              : 'text-on-surface-variant'
-              }`}
+            className={`flex-1 flex flex-col items-center justify-center py-1 transition-all cursor-pointer ${
+              viewMode === 'home' ? 'text-primary font-bold' : 'text-on-surface-variant'
+            }`}
           >
-            <span className="material-symbols-outlined text-[22px]">
-              home
-            </span>
-            <span className="text-[11px] mt-0.5">Home</span>
+            <span className="material-symbols-outlined text-[21px]">home</span>
+            <span className="text-[10px] mt-0.5">Home</span>
+          </button>
+
+          <button
+            onClick={() => setViewMode('rides')}
+            className={`flex-1 flex flex-col items-center justify-center py-1 transition-all cursor-pointer ${
+              viewMode === 'rides' || (!isDriverOrAdmin && viewMode === 'driver-nav')
+                ? 'text-primary font-bold'
+                : 'text-on-surface-variant'
+            }`}
+          >
+            <span className="material-symbols-outlined text-[21px]">diversity_3</span>
+            <span className="text-[10px] mt-0.5">Carpool</span>
           </button>
 
           {isDriverOrAdmin && (
             <button
               onClick={() => setViewMode('driver')}
-              className={`flex-1 flex flex-col items-center justify-center py-1 transition-all ${viewMode === 'driver' || viewMode === 'start-ride' || viewMode === 'scan-pass' || viewMode === 'driver-nav'
-                ? 'text-primary font-bold'
-                : 'text-on-surface-variant'
-                }`}
+              className={`flex-1 flex flex-col items-center justify-center py-1 transition-all cursor-pointer ${
+                viewMode === 'driver' ||
+                viewMode === 'start-ride' ||
+                viewMode === 'scan-pass' ||
+                viewMode === 'driver-nav'
+                  ? 'text-primary font-bold'
+                  : 'text-on-surface-variant'
+              }`}
             >
-              <span className="material-symbols-outlined text-[22px]">
-                directions_car
-              </span>
-              <span className="text-[11px] mt-0.5">Driver</span>
+              <span className="material-symbols-outlined text-[21px]">directions_car</span>
+              <span className="text-[10px] mt-0.5">Driver</span>
             </button>
           )}
 
           <button
             onClick={() => setViewMode('bookings')}
-            className={`flex-1 flex flex-col items-center justify-center py-1 transition-all ${viewMode === 'bookings'
-              ? 'text-primary font-bold'
-              : 'text-on-surface-variant'
-              }`}
+            className={`flex-1 flex flex-col items-center justify-center py-1 transition-all cursor-pointer ${
+              viewMode === 'bookings' ? 'text-primary font-bold' : 'text-on-surface-variant'
+            }`}
           >
-            <span className="material-symbols-outlined text-[22px]">
-              confirmation_number
-            </span>
-            <span className="text-[11px] mt-0.5">Bookings</span>
+            <span className="material-symbols-outlined text-[21px]">confirmation_number</span>
+            <span className="text-[10px] mt-0.5">Bookings</span>
           </button>
 
           <button
             onClick={() => setViewMode('tracking')}
-            className={`flex-1 flex flex-col items-center justify-center py-1 transition-all ${viewMode === 'tracking'
-              ? 'text-primary font-bold'
-              : 'text-on-surface-variant'
-              }`}
+            className={`flex-1 flex flex-col items-center justify-center py-1 transition-all cursor-pointer ${
+              viewMode === 'tracking' ? 'text-primary font-bold' : 'text-on-surface-variant'
+            }`}
           >
-            <span className="material-symbols-outlined text-[22px]">
-              radar
-            </span>
-            <span className="text-[11px] mt-0.5">Tracking</span>
+            <span className="material-symbols-outlined text-[21px]">radar</span>
+            <span className="text-[10px] mt-0.5">Tracking</span>
           </button>
 
           <button
             onClick={() => setViewMode('wallet')}
-            className={`flex-1 flex flex-col items-center justify-center py-1 transition-all ${viewMode === 'wallet'
-              ? 'text-primary font-bold'
-              : 'text-on-surface-variant'
-              }`}
+            className={`flex-1 flex flex-col items-center justify-center py-1 transition-all cursor-pointer ${
+              viewMode === 'wallet' ? 'text-primary font-bold' : 'text-on-surface-variant'
+            }`}
           >
-            <span className="material-symbols-outlined text-[22px]">
-              account_balance_wallet
-            </span>
-            <span className="text-[11px] mt-0.5">Wallet</span>
+            <span className="material-symbols-outlined text-[21px]">account_balance_wallet</span>
+            <span className="text-[10px] mt-0.5">Wallet</span>
           </button>
 
           <button
             onClick={() => setViewMode('sos')}
-            className="flex flex-col items-center justify-center -mt-4 p-2 rounded-full active:scale-95 transition-transform"
+            className="flex flex-col items-center justify-center -mt-4 p-1.5 rounded-full active:scale-95 transition-transform cursor-pointer"
           >
-            <div className="w-12 h-12 rounded-full bg-error text-on-error flex items-center justify-center shadow-lg shadow-error/30">
-              <span className="material-symbols-outlined text-[24px]">
-                emergency
-              </span>
+            <div className="w-11 h-11 rounded-full bg-error text-on-error flex items-center justify-center shadow-lg shadow-error/30">
+              <span className="material-symbols-outlined text-[22px]">emergency</span>
             </div>
-            <span className="text-[10px] font-bold text-error mt-0.5 uppercase">
-              SOS
-            </span>
+            <span className="text-[9px] font-bold text-error mt-0.5 uppercase">SOS</span>
           </button>
         </div>
       </nav>

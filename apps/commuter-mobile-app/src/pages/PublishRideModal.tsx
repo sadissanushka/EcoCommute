@@ -7,18 +7,22 @@ interface PublishRideModalProps {
   onPublished?: (data: any) => void;
 }
 
-const HUB_COORDS: Record<string, { lat: number; lng: number }> = {
-  'Battaramulla Junction': { lat: 6.898, lng: 79.921 },
+export const CORRIDOR_HUB_COORDS: Record<string, { lat: number; lng: number }> = {
+  'Kaduwela Interchange': { lat: 6.9315, lng: 79.9822 },
   'Malabe Tech Horizon': { lat: 6.904, lng: 79.954 },
+  'Battaramulla Junction': { lat: 6.898, lng: 79.921 },
   'Rajagiriya': { lat: 6.9094, lng: 79.8961 },
-  'Kottawa Interchange': { lat: 6.841, lng: 79.965 },
-  'Moratuwa UoM': { lat: 6.7969, lng: 79.9018 },
+  'Borella Junction': { lat: 6.915, lng: 79.878 },
+  'Barnes Place Hub': { lat: 6.9125, lng: 79.8655 },
   'Colombo Fort CBD': { lat: 6.9344, lng: 79.8428 },
   'Kollupitiya': { lat: 6.9065, lng: 79.851 },
-  'Barnes Place Hub': { lat: 6.9125, lng: 79.8655 },
+  'Bambalapitiya': { lat: 6.8914, lng: 79.8557 },
+  'Mount Lavinia': { lat: 6.8378, lng: 79.8656 },
+  'Moratuwa UoM': { lat: 6.7969, lng: 79.9018 },
+  'Kottawa Interchange': { lat: 6.841, lng: 79.965 },
 };
 
-const HUB_NAMES = Object.keys(HUB_COORDS);
+export const CORRIDOR_HUB_NAMES = Object.keys(CORRIDOR_HUB_COORDS);
 
 export const PublishRideModal: React.FC<PublishRideModalProps> = ({
   isOpen,
@@ -28,8 +32,7 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
   const [origin, setOrigin] = useState('Battaramulla Junction');
   const [destination, setDestination] = useState('Colombo Fort CBD');
   const [departureDate, setDepartureDate] = useState(() => {
-    const tomorrow = new Date(Date.now() + 86400000);
-    return tomorrow.toISOString().split('T')[0];
+    return new Date().toISOString().split('T')[0];
   });
   const [departureTime, setDepartureTime] = useState('08:15');
   const [availableSeats, setAvailableSeats] = useState(3);
@@ -74,8 +77,8 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
       return;
     }
 
-    const originCoord = HUB_COORDS[origin] || HUB_COORDS['Battaramulla Junction'];
-    const destCoord = HUB_COORDS[destination] || HUB_COORDS['Colombo Fort CBD'];
+    const originCoord = CORRIDOR_HUB_COORDS[origin] || CORRIDOR_HUB_COORDS['Battaramulla Junction'];
+    const destCoord = CORRIDOR_HUB_COORDS[destination] || CORRIDOR_HUB_COORDS['Colombo Fort CBD'];
     const cachedUser = getCachedUser();
 
     try {
@@ -84,18 +87,22 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
         type: 'offer',
         userId: String(cachedUser?.id || 1),
         userName: cachedUser?.fullName || undefined,
+        originName: origin,
+        destinationName: destination,
         origin: originCoord,
         destination: destCoord,
         timeWindowStart: `${departureDate} ${departureTime}`,
         womenOnly,
         seats: availableSeats,
-        vehicle: vehicle.trim() || undefined,
+        vehicle: vehicle.trim() || 'Corporate Carpool Sedan',
       });
 
-      setSuccessMsg('Ride offer published to the routing engine.');
+      window.dispatchEvent(new CustomEvent('ecocommute:rides-updated', { detail: res?.data }));
+      setSuccessMsg('Ride offer published! Passengers along your corridor can now match & join.');
       if (onPublished) {
         onPublished({
           id: res?.data?.id,
+          tripId: res?.data?.tripId,
           origin,
           destination,
           departureDate,
@@ -107,7 +114,7 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
       setTimeout(() => {
         setSuccessMsg(null);
         onClose();
-      }, 900);
+      }, 700);
     } catch (err: any) {
       setErrorMsg(err.message || 'Failed to publish ride offer. Please check your session.');
     } finally {
@@ -131,7 +138,7 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
           <div className="flex items-center gap-2">
             <span className="material-symbols-outlined text-primary text-[22px]">directions_car</span>
             <h2 id="publish-ride-title" className="text-lg font-bold text-on-surface">
-              Publish A Ride
+              Publish A Carpool Ride
             </h2>
           </div>
           <button
@@ -182,7 +189,7 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
                   onChange={(e) => setOrigin(e.target.value)}
                   className="px-3 py-2 bg-surface-container-lowest border border-outline-variant/30 rounded-lg text-xs outline-none text-on-surface font-medium"
                 >
-                  {HUB_NAMES.map((name) => (
+                  {CORRIDOR_HUB_NAMES.map((name) => (
                     <option key={name} value={name}>
                       {name}
                     </option>
@@ -201,7 +208,7 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
                   onChange={(e) => setDestination(e.target.value)}
                   className="px-3 py-2 bg-surface-container-lowest border border-outline-variant/30 rounded-lg text-xs outline-none text-on-surface font-medium"
                 >
-                  {HUB_NAMES.map((name) => (
+                  {CORRIDOR_HUB_NAMES.map((name) => (
                     <option key={name} value={name}>
                       {name}
                     </option>
@@ -264,7 +271,7 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
           <div className="p-4 bg-surface-container-low rounded-xl space-y-3">
             <div className="flex flex-col gap-1">
               <label htmlFor="pub-vehicle" className="text-xs font-semibold text-on-surface">
-                Vehicle Plate / Model (Optional)
+                Vehicle Plate / Model
               </label>
               <input
                 id="pub-vehicle"

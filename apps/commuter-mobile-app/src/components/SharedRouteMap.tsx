@@ -10,6 +10,7 @@ export interface SharedMapMarker {
   lat: number;
   lng: number;
   label?: string;
+  title?: string;
   color?: string;
 }
 
@@ -23,35 +24,55 @@ export interface SharedRouteMapProps {
   routePolyline?: MapCoordinate[];
   markers?: SharedMapMarker[];
   liveLocation?: (MapCoordinate & { heading?: number }) | null;
+  liveLabel?: string;
+  followLiveLocation?: boolean;
+  fitBoundsPadding?: {
+    topLeft?: [number, number];
+    bottomRight?: [number, number];
+  };
   heatLayer?: SharedHeatPoint[];
   /** Self-hosted tile URL template (defaults to OSM / self-hosted tileserver-gl) */
   style?: string;
   heightClass?: string;
+  roundedClass?: string;
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 /**
  * Shared Reusable Map Component (Module 1 — Step 4.2 / Contract C10)
- * Consumed by Module 1 (Ride Matching), Module 2 (Trip Route Preview),
- * Module 4 (Live Tracking), and Module 5 (Corridor Heatmaps).
+ * Consumed by Module 1 (Ride Matching), Module 2 (Find Shuttle Route Preview),
+ * Module 4 (Live Tracking & Driver HUD), and Module 5 (Corridor Heatmaps).
  */
 export const SharedRouteMap: React.FC<SharedRouteMapProps> = ({
   routePolyline = [],
   markers = [],
   liveLocation = null,
+  liveLabel,
+  followLiveLocation = false,
+  fitBoundsPadding,
   heatLayer = [],
   style,
   heightClass = 'h-64',
+  roundedClass = 'rounded-2xl',
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
   const liveMarkerRef = useRef<L.Marker | null>(null);
+  const hasCenteredLiveRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
     const map = L.map(containerRef.current, {
-      center: [6.904, 79.88],
+      center: [6.904, 79.89],
       zoom: 12,
       zoomControl: false,
     });
@@ -69,7 +90,21 @@ export const SharedRouteMap: React.FC<SharedRouteMapProps> = ({
     layerGroupRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
 
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            map.invalidateSize();
+          })
+        : null;
+    if (resizeObserver && containerRef.current) {
+      resizeObserver.observe(containerRef.current);
+    }
+
+    const t = setTimeout(() => map.invalidateSize(), 150);
+
     return () => {
+      clearTimeout(t);
+      resizeObserver?.disconnect();
       map.remove();
       mapRef.current = null;
       layerGroupRef.current = null;
@@ -77,7 +112,7 @@ export const SharedRouteMap: React.FC<SharedRouteMapProps> = ({
     };
   }, [style]);
 
-  // Render route polyline, static markers, and optional heat circles
+  // Render route polyline, static stop markers, and optional heat circles
   useEffect(() => {
     const map = mapRef.current;
     const group = layerGroupRef.current;
@@ -88,18 +123,33 @@ export const SharedRouteMap: React.FC<SharedRouteMapProps> = ({
 
     if (routePolyline.length >= 2) {
       const latLngs = routePolyline.map((p) => [p.lat, p.lng] as [number, number]);
-      L.polyline(latLngs, { color: '#0d631b', weight: 5, opacity: 0.9 }).addTo(group);
+      // Subtle white halo under the primary route line for crisp road contrast
+      L.polyline(latLngs, { color: '#ffffff', weight: 8, opacity: 0.85 }).addTo(group);
+      L.polyline(latLngs, { color: '#0d631b', weight: 5, opacity: 0.95 }).addTo(group);
       boundsPoints.push(...latLngs);
     }
 
     markers.forEach((m, idx) => {
       const color = m.color || (idx === 0 ? '#0d631b' : '#0284c7');
+      const rawLabel = m.label || String(idx + 1);
+      const isCompact = rawLabel.length <= 3;
+      const badgeHtml = isCompact
+        ? `<div style="width:26px;height:26px;border-radius:50%;background:${color};color:#fff;font-size:11px;font-weight:800;display:flex;align-items:center;justify-content:center;border:2.5px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.35);transform:translate(-50%,-50%);">${escapeHtml(rawLabel)}</div>`
+        : `<div style="white-space:nowrap;padding:3px 8px;border-radius:9999px;background:${color};color:#fff;font-size:10px;font-weight:700;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.3);transform:translate(-50%,-50%);">${escapeHtml(rawLabel)}</div>`;
+
       const icon = L.divIcon({
         className: 'shared-map-pin',
-        html: `<div style="width:24px;height:24px;border-radius:50%;background:${color};color:#fff;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.3);transform:translate(-50%,-50%);">${m.label || idx + 1}</div>`,
+        html: badgeHtml,
         iconSize: [0, 0],
       });
-      L.marker([m.lat, m.lng], { icon }).addTo(group);
+      const marker = L.marker([m.lat, m.lng], { icon });
+      if (m.title || !isCompact) {
+        marker.bindTooltip(escapeHtml(m.title || rawLabel), {
+          direction: 'top',
+          offset: [0, -12],
+        });
+      }
+      marker.addTo(group);
       boundsPoints.push([m.lat, m.lng]);
     });
 
@@ -115,9 +165,18 @@ export const SharedRouteMap: React.FC<SharedRouteMapProps> = ({
     });
 
     if (boundsPoints.length > 0) {
-      map.fitBounds(L.latLngBounds(boundsPoints), { padding: [30, 30], maxZoom: 15 });
+      map.invalidateSize();
+      if (fitBoundsPadding?.topLeft || fitBoundsPadding?.bottomRight) {
+        map.fitBounds(L.latLngBounds(boundsPoints), {
+          paddingTopLeft: fitBoundsPadding.topLeft || [30, 30],
+          paddingBottomRight: fitBoundsPadding.bottomRight || [30, 30],
+          maxZoom: 15,
+        });
+      } else {
+        map.fitBounds(L.latLngBounds(boundsPoints), { padding: [30, 30], maxZoom: 15 });
+      }
     }
-  }, [routePolyline, markers, heatLayer]);
+  }, [routePolyline, markers, heatLayer, fitBoundsPadding]);
 
   // Render live-location marker feed (Module 4 integration hook)
   useEffect(() => {
@@ -129,27 +188,44 @@ export const SharedRouteMap: React.FC<SharedRouteMapProps> = ({
         map.removeLayer(liveMarkerRef.current);
         liveMarkerRef.current = null;
       }
+      hasCenteredLiveRef.current = false;
       return;
     }
 
+    const labelPill = liveLabel
+      ? `<div style="position:absolute;bottom:16px;left:50%;transform:translateX(-50%);white-space:nowrap;background:#0f172a;color:#fff;font-size:10px;font-weight:700;padding:2px 7px;border-radius:9999px;box-shadow:0 2px 6px rgba(0,0,0,0.35);border:1.5px solid #22c55e;">${escapeHtml(liveLabel)}</div>`
+      : '';
+
     const icon = L.divIcon({
       className: 'shared-live-marker',
-      html: `<div style="width:16px;height:16px;border-radius:50%;background:#16a34a;border:3px solid #fff;box-shadow:0 0 0 6px rgba(22,163,74,0.25);transform:translate(-50%,-50%);"></div>`,
+      html: `<div style="position:relative;width:20px;height:20px;transform:translate(-50%,-50%);">${labelPill}<div style="width:20px;height:20px;border-radius:50%;background:#16a34a;border:3px solid #fff;box-shadow:0 0 0 7px rgba(22,163,74,0.28),0 2px 8px rgba(0,0,0,0.35);"></div></div>`,
       iconSize: [0, 0],
     });
 
     if (!liveMarkerRef.current) {
-      liveMarkerRef.current = L.marker([liveLocation.lat, liveLocation.lng], { icon }).addTo(map);
+      liveMarkerRef.current = L.marker([liveLocation.lat, liveLocation.lng], {
+        icon,
+        zIndexOffset: 1000,
+      }).addTo(map);
     } else {
+      liveMarkerRef.current.setIcon(icon);
       liveMarkerRef.current.setLatLng([liveLocation.lat, liveLocation.lng]);
     }
-  }, [liveLocation]);
+
+    if (followLiveLocation) {
+      if (!hasCenteredLiveRef.current) {
+        hasCenteredLiveRef.current = true;
+        map.panTo([liveLocation.lat, liveLocation.lng], { animate: true });
+      } else if (!map.getBounds().pad(-0.15).contains([liveLocation.lat, liveLocation.lng])) {
+        map.panTo([liveLocation.lat, liveLocation.lng], { animate: true });
+      }
+    }
+  }, [liveLocation, liveLabel, followLiveLocation]);
 
   return (
     <div
       ref={containerRef}
-      className={`w-full ${heightClass} rounded-2xl overflow-hidden border border-outline-variant/30 bg-surface-container-low`}
+      className={`w-full ${heightClass} ${roundedClass} overflow-hidden border border-outline-variant/30 bg-surface-container-low`}
     />
   );
 };
-
