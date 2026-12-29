@@ -17,6 +17,7 @@ import {
 
 interface RideMatchingProps {
   user: User | null;
+  roleMode?: 'passenger' | 'driver';
   onStartCarpoolRide?: (tripId: number) => void;
   onTrackCarpoolRide?: (tripId: number) => void;
   onNavigateToPreferences?: () => void;
@@ -24,6 +25,7 @@ interface RideMatchingProps {
 
 export const RideMatching: React.FC<RideMatchingProps> = ({
   user,
+  roleMode,
   onStartCarpoolRide,
   onTrackCarpoolRide,
   onNavigateToPreferences,
@@ -32,7 +34,19 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
     () => resolveActiveCommutePlan(user?.preferences),
     [user?.preferences]
   );
-  const [activeTab, setActiveTab] = useState<'find' | 'offer' | 'my-rides'>('find');
+  const [activeTab, setActiveTab] = useState<'find' | 'offer' | 'my-rides'>(() =>
+    roleMode === 'driver' ? 'offer' : 'find'
+  );
+
+  useEffect(() => {
+    if (roleMode === 'driver' && activeTab === 'find') {
+      setActiveTab('offer');
+      setSeats((s) => (s < 2 ? 3 : s));
+    } else if (roleMode === 'passenger' && activeTab === 'offer') {
+      setActiveTab('find');
+      setSeats(1);
+    }
+  }, [roleMode]);
 
   // Real GPS / Searched / Map-Picked Origin & Destination (no hardcoded demo presets!)
   const [originQuery, setOriginQuery] = useState('');
@@ -553,51 +567,81 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
       <div className="bg-surface-container-lowest rounded-2xl p-4 border border-outline-variant/30 shadow-sm space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h2 className="text-base font-bold text-on-surface">Carpool &amp; Ride Matching</h2>
+            <h2 className="text-base font-bold text-on-surface">
+              {roleMode === 'driver'
+                ? 'Offer a Carpool Ride'
+                : roleMode === 'passenger'
+                  ? 'Find a Colleague Carpool'
+                  : 'Carpool & Ride Matching'}
+            </h2>
             <p className="text-xs text-on-surface-variant">
-              Use real device GPS or tap the map to publish &amp; match rides
+              {roleMode === 'driver'
+                ? 'Publish seats along your real GPS route & share fuel costs'
+                : 'Use real device GPS or tap the map to match nearby rides'}
             </p>
           </div>
-          <span className="text-[11px] font-bold text-primary bg-primary/10 px-2.5 py-1 rounded-full">
+          <span className="text-[11px] font-bold text-primary bg-primary/10 px-2.5 py-1 rounded-full shrink-0">
             {openOffers.length} Live Offer{openOffers.length === 1 ? '' : 's'}
           </span>
         </div>
 
-        {/* 3-Tab Navigation */}
-        <div className="grid grid-cols-3 rounded-xl bg-surface-container p-1 text-xs font-bold gap-1">
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('find');
-              setSeats(1);
-            }}
-            className={`py-2 rounded-lg transition-all cursor-pointer ${
-              activeTab === 'find' ? 'bg-primary text-on-primary shadow-sm' : 'text-on-surface-variant'
-            }`}
-          >
-            Find Ride
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('offer');
-              if (seats < 2) setSeats(3);
-            }}
-            className={`py-2 rounded-lg transition-all cursor-pointer ${
-              activeTab === 'offer' ? 'bg-primary text-on-primary shadow-sm' : 'text-on-surface-variant'
-            }`}
-          >
-            Publish Ride
-          </button>
+        {/* Role-Scoped Tab Navigation */}
+        <div
+          className={`grid ${roleMode ? 'grid-cols-2' : 'grid-cols-3'} rounded-xl bg-surface-container p-1 text-xs font-bold gap-1`}
+        >
+          {roleMode !== 'driver' && (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('find');
+                setSeats(1);
+              }}
+              className={`py-2 rounded-lg transition-all cursor-pointer ${
+                activeTab === 'find'
+                  ? 'bg-primary text-on-primary shadow-sm'
+                  : 'text-on-surface-variant'
+              }`}
+            >
+              Find Ride
+            </button>
+          )}
+          {roleMode !== 'passenger' && (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('offer');
+                if (seats < 2) setSeats(3);
+              }}
+              className={`py-2 rounded-lg transition-all cursor-pointer ${
+                activeTab === 'offer'
+                  ? 'bg-primary text-on-primary shadow-sm'
+                  : 'text-on-surface-variant'
+              }`}
+            >
+              Publish Ride
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setActiveTab('my-rides')}
             className={`py-2 rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1 ${
-              activeTab === 'my-rides' ? 'bg-primary text-on-primary shadow-sm' : 'text-on-surface-variant'
+              activeTab === 'my-rides'
+                ? 'bg-primary text-on-primary shadow-sm'
+                : 'text-on-surface-variant'
             }`}
           >
-            <span>My Carpools</span>
-            {myCarpoolsCount > 0 && (
+            <span>
+              {roleMode === 'driver'
+                ? 'My Published'
+                : roleMode === 'passenger'
+                  ? 'My Joined Rides'
+                  : 'My Carpools'}
+            </span>
+            {(roleMode === 'driver'
+              ? myOffers.length
+              : roleMode === 'passenger'
+                ? myMatches.length
+                : myCarpoolsCount) > 0 && (
               <span
                 className={`px-1.5 py-0.2 rounded-full text-[10px] ${
                   activeTab === 'my-rides'
@@ -605,7 +649,11 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
                     : 'bg-primary/15 text-primary'
                 }`}
               >
-                {myCarpoolsCount}
+                {roleMode === 'driver'
+                  ? myOffers.length
+                  : roleMode === 'passenger'
+                    ? myMatches.length
+                    : myCarpoolsCount}
               </span>
             )}
           </button>
@@ -1153,8 +1201,9 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
       {/* TAB 3: MY CARPOOLS — Host Ride Controls & Passenger Live Tracking */}
       {activeTab === 'my-rides' && (
         <div className="space-y-4">
-          {/* Section A: Rides I Published */}
-          <div className="space-y-2.5">
+          {/* Section A: Rides I Published (Shown in Driver/Host or standalone mode) */}
+          {roleMode !== 'passenger' && (
+            <div className="space-y-2.5">
             <h3 className="text-xs font-bold uppercase tracking-wider text-primary">
               Rides I Published ({myOffers.length})
             </h3>
@@ -1254,10 +1303,12 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
                 );
               })
             )}
-          </div>
+            </div>
+          )}
 
-          {/* Section B: Rides I Joined */}
-          <div className="space-y-2.5">
+          {/* Section B: Rides I Joined (Shown in Passenger or standalone mode) */}
+          {roleMode !== 'driver' && (
+            <div className="space-y-2.5">
             <h3 className="text-xs font-bold uppercase tracking-wider text-secondary">
               Rides I Matched As Passenger ({myPassengerMatches.length})
             </h3>
@@ -1323,7 +1374,8 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
                 );
               })
             )}
-          </div>
+            </div>
+          )}
         </div>
       )}
     </div>

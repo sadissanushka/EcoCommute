@@ -11,10 +11,9 @@ import { Wallet } from './pages/Wallet';
 import { Login } from './pages/Login';
 import { Register } from './pages/Register';
 import { VerifyEmail } from './pages/VerifyEmail';
-import { RideMatching } from './pages/RideMatching';
 import { BookRide } from './pages/BookRide';
+import { RidesHub, RidesHubMode, PassengerRideType } from './pages/RidesHub';
 import { MyBookings } from './pages/MyBookings';
-import { DriverDashboard } from './pages/DriverDashboard';
 import { StartRide } from './pages/StartRide';
 import { CorporatePass } from './pages/CorporatePass';
 import { CommutePreferences } from './pages/CommutePreferences';
@@ -101,6 +100,16 @@ export const App: React.FC = () => {
   const [selectedPartySize, setSelectedPartySize] = useState<number>(1);
   const [showPublishModal, setShowPublishModal] = useState<boolean>(false);
   const [settingsSubView, setSettingsSubView] = useState<'main' | 'personal-info'>('main');
+  const [ridesHubMode, setRidesHubMode] = useState<RidesHubMode | undefined>(undefined);
+  const [ridesPassengerType, setRidesPassengerType] = useState<PassengerRideType | undefined>(
+    undefined
+  );
+
+  const openRidesHub = (mode?: RidesHubMode, passengerType?: PassengerRideType) => {
+    setRidesHubMode(mode);
+    setRidesPassengerType(passengerType);
+    setViewMode('rides');
+  };
 
   const handleHeaderBack = () => {
     if (viewMode === 'settings' && settingsSubView === 'personal-info') {
@@ -112,11 +121,11 @@ export const App: React.FC = () => {
       return;
     }
     if (viewMode === 'start-ride' || viewMode === 'scan-pass' || viewMode === 'driver-nav') {
-      setViewMode(isDriverOrAdmin ? 'driver' : 'rides');
+      openRidesHub('drive');
       return;
     }
     if (viewMode === 'seats') {
-      setViewMode('booking');
+      openRidesHub('ride', 'shuttle');
       return;
     }
     setViewMode('home');
@@ -307,35 +316,33 @@ export const App: React.FC = () => {
             <span className="font-bold text-base text-on-surface">
               {viewMode === 'booking'
                 ? 'Find Your Shuttle'
-                : viewMode === 'rides'
-                  ? 'Carpool & Ride Match'
+                : viewMode === 'rides' || viewMode === 'driver'
+                  ? 'Rides'
                   : viewMode === 'seats'
                     ? 'Seat Selection'
-                    : viewMode === 'driver'
-                      ? 'Driver Dashboard'
-                      : viewMode === 'start-ride'
-                        ? 'Start Active Ride'
-                        : viewMode === 'scan-pass'
-                          ? 'Scan Passenger Pass'
-                          : viewMode === 'driver-nav'
-                            ? 'Live Ride Navigation'
-                            : viewMode === 'tracking'
-                              ? 'Live Telematics'
-                              : viewMode === 'sos'
-                                ? 'Emergency SOS'
-                                : viewMode === 'wallet'
-                                  ? 'Wallet & ESG'
-                                  : viewMode === 'bookings'
-                                    ? 'My Rides & Bookings'
-                                    : viewMode === 'pass'
-                                      ? 'Corporate Pass'
-                                      : viewMode === 'settings'
-                                        ? settingsSubView === 'personal-info'
-                                          ? 'Personal Info'
-                                          : 'Settings'
-                                        : viewMode === 'preferences'
-                                          ? 'Commute Preferences'
-                                          : 'Home'}
+                    : viewMode === 'start-ride'
+                      ? 'Start Active Ride'
+                      : viewMode === 'scan-pass'
+                        ? 'Scan Passenger Pass'
+                        : viewMode === 'driver-nav'
+                          ? 'Live Ride Navigation'
+                          : viewMode === 'tracking'
+                            ? 'Live Telematics'
+                            : viewMode === 'sos'
+                              ? 'Emergency SOS'
+                              : viewMode === 'wallet'
+                                ? 'Wallet & ESG'
+                                : viewMode === 'bookings'
+                                  ? 'My Rides & Bookings'
+                                  : viewMode === 'pass'
+                                    ? 'Corporate Pass'
+                                    : viewMode === 'settings'
+                                      ? settingsSubView === 'personal-info'
+                                        ? 'Personal Info'
+                                        : 'Settings'
+                                      : viewMode === 'preferences'
+                                        ? 'Commute Preferences'
+                                        : 'Home'}
             </span>
           </div>
 
@@ -376,8 +383,8 @@ export const App: React.FC = () => {
         {viewMode === 'home' && (
           <Home
             user={currentUser}
-            onNavigateToBook={() => setViewMode('booking')}
-            onNavigateToCarpool={() => setViewMode('rides')}
+            onNavigateToBook={() => openRidesHub('ride', 'shuttle')}
+            onNavigateToCarpool={() => openRidesHub('ride', 'carpool')}
             onOpenPublishModal={() => setShowPublishModal(true)}
             onNavigateToTracking={(tripId) => {
               if (tripId) setSelectedTripId(tripId);
@@ -391,22 +398,40 @@ export const App: React.FC = () => {
             onNavigateToSos={() => setViewMode('sos')}
             onNavigateToPass={() => setViewMode('pass')}
             onNavigateToPreferences={() => setViewMode('preferences')}
-            onNavigateToDriver={() => setViewMode('driver')}
+            onNavigateToDriver={() => openRidesHub('drive')}
           />
         )}
 
         {viewMode === 'booking' && (
-          <BookRide
+          <RidesHub
             user={currentUser}
-            onSelectTrip={(tripId, partySize) => {
+            initialMode="ride"
+            initialPassengerType="shuttle"
+            onSelectShuttleTrip={(tripId, partySize) => {
               setSelectedTripId(tripId);
               setSelectedPartySize(partySize || 1);
               setViewMode('seats');
             }}
             onNavigateHome={() => setViewMode('home')}
             onNavigateToBookings={() => setViewMode('bookings')}
-            onNavigateToCarpool={() => setViewMode('rides')}
             onNavigateToPreferences={() => setViewMode('preferences')}
+            onOpenPublishModal={() => setShowPublishModal(true)}
+            onStartRideClick={(tripId) => {
+              if (tripId) setSelectedTripId(tripId);
+              setViewMode('start-ride');
+            }}
+            onScanPassClick={(tripId) => {
+              if (tripId) setSelectedTripId(tripId);
+              setViewMode('scan-pass');
+            }}
+            onNavigationClick={(tripId) => {
+              if (tripId) setSelectedTripId(tripId);
+              setViewMode('driver-nav');
+            }}
+            onTrackCarpoolRide={(tripId) => {
+              setSelectedTripId(tripId);
+              setViewMode('tracking');
+            }}
           />
         )}
 
@@ -415,7 +440,7 @@ export const App: React.FC = () => {
             tripId={selectedTripId}
             partySize={selectedPartySize}
             onBookingSuccess={() => setViewMode('bookings')}
-            onBack={() => setViewMode('booking')}
+            onBack={() => openRidesHub('ride', 'shuttle')}
             onNavigateToBookings={() => setViewMode('bookings')}
           />
         )}
@@ -430,7 +455,7 @@ export const App: React.FC = () => {
             }}
             onNavigateHome={() => setViewMode('home')}
             onNavigateToBookings={() => setViewMode('bookings')}
-            onNavigateToCarpool={() => setViewMode('rides')}
+            onNavigateToCarpool={() => openRidesHub('ride', 'carpool')}
             onNavigateToPreferences={() => setViewMode('preferences')}
           />
         )}
@@ -441,25 +466,43 @@ export const App: React.FC = () => {
             tripId={selectedTripId ?? undefined}
             onOpenSos={() => setViewMode('sos')}
             onBack={() => setViewMode('home')}
-            onNavigateToBooking={() => setViewMode('booking')}
+            onNavigateToBooking={() => openRidesHub('ride', 'shuttle')}
             onNavigateToPreferences={() => setViewMode('preferences')}
           />
         )}
 
         {viewMode === 'sos' && <EmergencySos user={currentUser} onBack={() => setViewMode('home')} />}
 
-        {viewMode === 'rides' && (
-          <RideMatching
+        {(viewMode === 'rides' || (viewMode === 'driver' && isDriverOrAdmin)) && (
+          <RidesHub
             user={currentUser}
-            onStartCarpoolRide={(tripId) => {
+            initialMode={viewMode === 'driver' ? 'drive' : ridesHubMode}
+            initialPassengerType={ridesPassengerType}
+            onSelectShuttleTrip={(tripId, partySize) => {
               setSelectedTripId(tripId);
+              setSelectedPartySize(partySize || 1);
+              setViewMode('seats');
+            }}
+            onNavigateHome={() => setViewMode('home')}
+            onNavigateToBookings={() => setViewMode('bookings')}
+            onNavigateToPreferences={() => setViewMode('preferences')}
+            onOpenPublishModal={() => setShowPublishModal(true)}
+            onStartRideClick={(tripId) => {
+              if (tripId) setSelectedTripId(tripId);
+              setViewMode('start-ride');
+            }}
+            onScanPassClick={(tripId) => {
+              if (tripId) setSelectedTripId(tripId);
+              setViewMode('scan-pass');
+            }}
+            onNavigationClick={(tripId) => {
+              if (tripId) setSelectedTripId(tripId);
               setViewMode('driver-nav');
             }}
             onTrackCarpoolRide={(tripId) => {
               setSelectedTripId(tripId);
               setViewMode('tracking');
             }}
-            onNavigateToPreferences={() => setViewMode('preferences')}
           />
         )}
 
@@ -469,8 +512,8 @@ export const App: React.FC = () => {
           <MyBookings
             user={currentUser}
             onBack={() => setViewMode('home')}
-            onNavigateToFindShuttle={() => setViewMode('booking')}
-            onNavigateToCarpool={() => setViewMode('rides')}
+            onNavigateToFindShuttle={() => openRidesHub('ride', 'shuttle')}
+            onNavigateToCarpool={() => openRidesHub('ride', 'carpool')}
             onTrackTrip={(tripId) => {
               setSelectedTripId(tripId);
               setViewMode('tracking');
@@ -482,28 +525,10 @@ export const App: React.FC = () => {
           />
         )}
 
-        {viewMode === 'driver' && isDriverOrAdmin && (
-          <DriverDashboard
-            onPublishClick={() => setShowPublishModal(true)}
-            onStartRideClick={(tripId?: number) => {
-              if (tripId) setSelectedTripId(tripId);
-              setViewMode('start-ride');
-            }}
-            onScanPassClick={(tripId?: number) => {
-              if (tripId) setSelectedTripId(tripId);
-              setViewMode('scan-pass');
-            }}
-            onNavigationClick={(tripId?: number) => {
-              if (tripId) setSelectedTripId(tripId);
-              setViewMode('driver-nav');
-            }}
-          />
-        )}
-
         {viewMode === 'start-ride' && (
           <StartRide
             tripId={selectedTripId ?? undefined}
-            onBack={() => setViewMode(isDriverOrAdmin ? 'driver' : 'rides')}
+            onBack={() => openRidesHub('drive')}
             onScanPassClick={isDriverOrAdmin ? () => setViewMode('scan-pass') : undefined}
             onNavigationClick={() => setViewMode('driver-nav')}
           />
@@ -512,14 +537,14 @@ export const App: React.FC = () => {
         {viewMode === 'scan-pass' && isDriverOrAdmin && (
           <ScanPassengerPass
             tripId={selectedTripId ?? undefined}
-            onBack={() => setViewMode('driver')}
+            onBack={() => openRidesHub('drive')}
             onNavigateToNavigation={() => setViewMode('driver-nav')}
           />
         )}
 
         {viewMode === 'driver-nav' && (
           <ActiveDriverNavigation
-            onBack={() => setViewMode(isDriverOrAdmin ? 'driver' : 'rides')}
+            onBack={() => openRidesHub('drive')}
             onScanPassClick={isDriverOrAdmin ? () => setViewMode('scan-pass') : undefined}
             tripId={selectedTripId ?? undefined}
           />
@@ -561,11 +586,11 @@ export const App: React.FC = () => {
           if (data?.tripId) {
             setSelectedTripId(Number(data.tripId));
           }
-          setViewMode(isDriverOrAdmin ? 'driver' : 'rides');
+          openRidesHub('drive');
         }}
       />
 
-      {/* Floating Bottom Navigation */}
+      {/* Floating Bottom Navigation (Clean 5 Tabs + SOS) */}
       <nav className="fixed bottom-0 left-0 right-0 z-40 bg-surface/90 backdrop-blur-xl border-t border-outline-variant/30 pb-safe shadow-[0_-2px_12px_rgba(0,0,0,0.05)]">
         <div className="flex items-center justify-around h-16 max-w-lg mx-auto px-1">
           <button
@@ -579,33 +604,22 @@ export const App: React.FC = () => {
           </button>
 
           <button
-            onClick={() => setViewMode('rides')}
+            onClick={() => openRidesHub(undefined, undefined)}
             className={`flex-1 flex flex-col items-center justify-center py-1 transition-all cursor-pointer ${
-              viewMode === 'rides' || (!isDriverOrAdmin && viewMode === 'driver-nav')
+              viewMode === 'rides' ||
+              viewMode === 'booking' ||
+              viewMode === 'seats' ||
+              viewMode === 'driver' ||
+              viewMode === 'start-ride' ||
+              viewMode === 'scan-pass' ||
+              viewMode === 'driver-nav'
                 ? 'text-primary font-bold'
                 : 'text-on-surface-variant'
             }`}
           >
-            <span className="material-symbols-outlined text-[21px]">diversity_3</span>
-            <span className="text-[10px] mt-0.5">Carpool</span>
+            <span className="material-symbols-outlined text-[21px]">commute</span>
+            <span className="text-[10px] mt-0.5">Rides</span>
           </button>
-
-          {isDriverOrAdmin && (
-            <button
-              onClick={() => setViewMode('driver')}
-              className={`flex-1 flex flex-col items-center justify-center py-1 transition-all cursor-pointer ${
-                viewMode === 'driver' ||
-                viewMode === 'start-ride' ||
-                viewMode === 'scan-pass' ||
-                viewMode === 'driver-nav'
-                  ? 'text-primary font-bold'
-                  : 'text-on-surface-variant'
-              }`}
-            >
-              <span className="material-symbols-outlined text-[21px]">directions_car</span>
-              <span className="text-[10px] mt-0.5">Driver</span>
-            </button>
-          )}
 
           <button
             onClick={() => setViewMode('bookings')}

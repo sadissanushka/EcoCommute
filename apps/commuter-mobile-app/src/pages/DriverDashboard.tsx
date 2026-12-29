@@ -3,6 +3,7 @@ import { walletApi, bookingApi, routingApi, RideOfferItem } from '../api/client'
 import { ShuttleTrip } from '../types';
 
 interface DriverDashboardProps {
+  embedded?: boolean;
   onPublishClick?: () => void;
   onStartRideClick?: (tripId?: number) => void;
   onScanPassClick?: (tripId?: number) => void;
@@ -10,6 +11,7 @@ interface DriverDashboardProps {
 }
 
 export const DriverDashboard: React.FC<DriverDashboardProps> = ({
+  embedded = false,
   onPublishClick,
   onStartRideClick,
   onScanPassClick,
@@ -76,18 +78,20 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
   return (
     <div className="flex flex-col w-full max-w-md mx-auto px-4 pb-28 font-sans text-on-surface">
       {/* Header Stats Section */}
-      <div className="py-3">
-        <div className="flex items-center justify-between mb-3">
-          <div>
-            <h1 className="text-2xl font-bold text-on-surface">Driver Dashboard</h1>
-            <p className="text-xs text-on-surface-variant font-medium">
-              Manage your corporate carpool &amp; shuttle community
-            </p>
+      <div className={embedded ? 'pt-1 pb-3' : 'py-3'}>
+        {!embedded && (
+          <div className="flex items-center justify-between mb-3">
+            <div>
+              <h1 className="text-2xl font-bold text-on-surface">Driver Dashboard</h1>
+              <p className="text-xs text-on-surface-variant font-medium">
+                Manage your corporate carpool &amp; shuttle community
+              </p>
+            </div>
+            <div className="bg-primary/10 p-2 rounded-full text-primary">
+              <span className="material-symbols-outlined text-[28px]">eco</span>
+            </div>
           </div>
-          <div className="bg-primary/10 p-2 rounded-full text-primary">
-            <span className="material-symbols-outlined text-[28px]">eco</span>
-          </div>
-        </div>
+        )}
 
         {/* Earnings Quick Glance Card */}
         <div className="bg-primary text-on-primary p-5 rounded-2xl shadow-lg relative overflow-hidden">
