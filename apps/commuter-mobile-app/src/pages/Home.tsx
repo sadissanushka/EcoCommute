@@ -9,6 +9,7 @@ import {
   RideOfferItem,
 } from '../api/client';
 import { SharedRouteMap, MapCoordinate } from '../components/SharedRouteMap';
+import { resolveActiveCommutePlan } from '../utils/commutePreferences';
 
 interface HomeProps {
   user: User | null;
@@ -20,6 +21,7 @@ interface HomeProps {
   onNavigateToWallet: () => void;
   onNavigateToSos: () => void;
   onNavigateToPass: () => void;
+  onNavigateToPreferences?: () => void;
   onNavigateToDriver?: () => void;
 }
 
@@ -32,10 +34,15 @@ export const Home: React.FC<HomeProps> = ({
   onNavigateToDriverNav,
   onNavigateToWallet,
   onNavigateToPass,
+  onNavigateToPreferences,
   onNavigateToDriver,
 }) => {
   const firstName = getFriendlyFirstName(user?.fullName);
   const currentUserId = String(user?.id || '');
+  const commutePlan = React.useMemo(
+    () => resolveActiveCommutePlan(user?.preferences),
+    [user?.preferences]
+  );
 
   const [co2SavedKg, setCo2SavedKg] = useState<number>(0);
   const [balanceLkr, setBalanceLkr] = useState<number>(0);
@@ -291,15 +298,146 @@ export const Home: React.FC<HomeProps> = ({
         </button>
       )}
 
+      {/* Saved Daily Commute Plan (Driven by Commute Preferences) */}
+      <section className="bg-surface-container-lowest border border-outline-variant/30 rounded-2xl p-3.5 shadow-sm flex flex-col gap-2.5">
+        {commutePlan.hasSavedRoute ? (
+          <>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-primary/10 text-primary">
+                  {commutePlan.transitMode === 'carpool'
+                    ? 'Colleague Carpool'
+                    : commutePlan.transitMode === 'multimodal'
+                      ? 'Multi-Modal Express'
+                      : 'Corporate Shuttle'}
+                </span>
+                <span className="text-[11px] font-semibold text-on-surface-variant">
+                  {commutePlan.direction === 'to_office' ? 'Morning' : 'Evening'} ·{' '}
+                  {commutePlan.targetTime12}
+                </span>
+              </div>
+              {onNavigateToPreferences && (
+                <button
+                  type="button"
+                  onClick={onNavigateToPreferences}
+                  className="text-[11px] font-semibold text-secondary hover:underline cursor-pointer shrink-0"
+                >
+                  Edit
+                </button>
+              )}
+            </div>
+
+            <div className="text-xs font-bold text-on-surface truncate">
+              {commutePlan.originName} → {commutePlan.destinationName}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <span className="text-[11px] text-on-surface-variant truncate">
+                {commutePlan.isScheduledToday
+                  ? `Scheduled today (${commutePlan.commuteDays.join(', ')})`
+                  : `Next commute: ${commutePlan.nextDateIso}`}
+              </span>
+
+              {commutePlan.transitMode === 'carpool' ? (
+                <button
+                  type="button"
+                  onClick={onNavigateToCarpool}
+                  className="px-3 py-1.5 rounded-xl bg-primary text-on-primary text-xs font-bold cursor-pointer flex items-center gap-1 shrink-0"
+                >
+                  <span className="material-symbols-outlined text-[15px]">diversity_3</span>
+                  <span>Match Carpool</span>
+                </button>
+              ) : commutePlan.transitMode === 'multimodal' ? (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={onNavigateToBook}
+                    className="px-2.5 py-1.5 rounded-xl bg-primary text-on-primary text-[11px] font-bold cursor-pointer"
+                  >
+                    Shuttle
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onNavigateToCarpool}
+                    className="px-2.5 py-1.5 rounded-xl bg-secondary/15 text-secondary text-[11px] font-bold cursor-pointer"
+                  >
+                    Feeder
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onNavigateToBook}
+                  className="px-3 py-1.5 rounded-xl bg-primary text-on-primary text-xs font-bold cursor-pointer flex items-center gap-1 shrink-0"
+                >
+                  <span className="material-symbols-outlined text-[15px]">directions_bus</span>
+                  <span>Find Shuttle</span>
+                </button>
+              )}
+            </div>
+          </>
+        ) : (
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-on-surface">Set Up Your Daily Commute</div>
+              <p className="text-[11px] text-on-surface-variant mt-0.5">
+                Save real Home &amp; Office GPS pins, schedule &amp; proximity alerts for 1-tap rides.
+              </p>
+            </div>
+            {onNavigateToPreferences && (
+              <button
+                type="button"
+                onClick={onNavigateToPreferences}
+                className="px-3 py-2 rounded-xl bg-primary/10 text-primary text-xs font-bold shrink-0 cursor-pointer hover:bg-primary/20 transition-colors"
+              >
+                Configure
+              </button>
+            )}
+          </div>
+        )}
+      </section>
+
+      {user?.preferences?.notifications?.ecoSummaries && !loading && (
+        <section className="bg-emerald-50 border border-emerald-200 rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-emerald-950">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="material-symbols-outlined text-emerald-700 text-[18px] shrink-0">
+              forest
+            </span>
+            <span className="font-medium truncate">
+              ESG Digest: <strong>{co2SavedKg.toFixed(1)} kg CO₂</strong> saved (~
+              {Math.max(1, Math.round(co2SavedKg / 0.06))} tree-days)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onNavigateToWallet}
+            className="text-[11px] font-bold text-emerald-800 underline shrink-0 cursor-pointer"
+          >
+            ESG Ledger
+          </button>
+        </section>
+      )}
+
       {/* Primary Quick Actions (2x2 Grid: Shuttle, Carpool Match, Publish Ride, Wallet) */}
       <section className="grid grid-cols-2 gap-3" aria-label="Quick actions">
         <button
           type="button"
           onClick={onNavigateToBook}
-          className="text-left bg-surface-container-low p-3.5 rounded-xl flex flex-col gap-2 border border-outline-variant/25 hover:bg-surface-container-high active:scale-[0.98] transition-colors cursor-pointer"
+          className={`text-left bg-surface-container-low p-3.5 rounded-xl flex flex-col gap-2 border hover:bg-surface-container-high active:scale-[0.98] transition-colors cursor-pointer ${
+            commutePlan.transitMode === 'shuttle' || commutePlan.transitMode === 'multimodal'
+              ? 'border-primary/40'
+              : 'border-outline-variant/25'
+          }`}
         >
-          <div className="w-9 h-9 rounded-full bg-primary/10 flex items-center justify-center text-primary">
-            <span className="material-symbols-outlined text-[20px]">directions_bus</span>
+          <div className="flex items-center justify-between">
+            <div className="w-9 h-9 rounded-full bg-primary/10 flex items-center justify-center text-primary">
+              <span className="material-symbols-outlined text-[20px]">directions_bus</span>
+            </div>
+            {(commutePlan.transitMode === 'shuttle' || commutePlan.transitMode === 'multimodal') && (
+              <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-primary/10 text-primary">
+                Preferred
+              </span>
+            )}
           </div>
           <div>
             <div className="text-sm font-semibold text-on-surface">Find shuttle</div>
@@ -310,10 +448,21 @@ export const Home: React.FC<HomeProps> = ({
         <button
           type="button"
           onClick={onNavigateToCarpool}
-          className="text-left bg-surface-container-low p-3.5 rounded-xl flex flex-col gap-2 border border-outline-variant/25 hover:bg-surface-container-high active:scale-[0.98] transition-colors cursor-pointer"
+          className={`text-left bg-surface-container-low p-3.5 rounded-xl flex flex-col gap-2 border hover:bg-surface-container-high active:scale-[0.98] transition-colors cursor-pointer ${
+            commutePlan.transitMode === 'carpool' || commutePlan.transitMode === 'multimodal'
+              ? 'border-secondary/40'
+              : 'border-outline-variant/25'
+          }`}
         >
-          <div className="w-9 h-9 rounded-full bg-secondary/10 flex items-center justify-center text-secondary">
-            <span className="material-symbols-outlined text-[20px]">diversity_3</span>
+          <div className="flex items-center justify-between">
+            <div className="w-9 h-9 rounded-full bg-secondary/10 flex items-center justify-center text-secondary">
+              <span className="material-symbols-outlined text-[20px]">diversity_3</span>
+            </div>
+            {(commutePlan.transitMode === 'carpool' || commutePlan.transitMode === 'multimodal') && (
+              <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-secondary/10 text-secondary">
+                Preferred
+              </span>
+            )}
           </div>
           <div>
             <div className="text-sm font-semibold text-on-surface">Carpool match</div>

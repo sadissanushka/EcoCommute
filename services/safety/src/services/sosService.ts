@@ -169,18 +169,34 @@ export class SosService {
       });
     }
 
-    // 4. Dispatch alert to emergency contacts
+    // 4. Dispatch alert to emergency contacts (check safety.safety_preferences + core.users.preferences_json)
     try {
       const prefRes = await pool.query(
-        `SELECT emergency_contact_email, emergency_contact_name 
-         FROM safety.safety_preferences WHERE user_id = $1`,
+        `SELECT
+           COALESCE(
+             NULLIF(sp.emergency_contact_email, ''),
+             NULLIF(u.preferences_json->>'emergencyContactEmail', ''),
+             CASE
+               WHEN (u.preferences_json->>'emergencyContact') LIKE '%@%'
+               THEN u.preferences_json->>'emergencyContact'
+               ELSE NULL
+             END
+           ) AS contact_email,
+           COALESCE(
+             NULLIF(sp.emergency_contact_name, ''),
+             NULLIF(u.preferences_json->>'emergencyContactName', ''),
+             u.full_name
+           ) AS contact_name
+         FROM core.users u
+         LEFT JOIN safety.safety_preferences sp ON sp.user_id = u.id
+         WHERE u.id = $1`,
         [userId]
       );
-      if (prefRes.rows.length > 0 && prefRes.rows[0].emergency_contact_email) {
+      if (prefRes.rows.length > 0 && prefRes.rows[0].contact_email) {
         await mailerService.sendMail({
-          to: prefRes.rows[0].emergency_contact_email,
+          to: prefRes.rows[0].contact_email,
           subject: 'EMERGENCY: SOS Alert Triggered on EcoCommute',
-          text: `An emergency SOS alert was activated for your contact on trip #${tripId ?? 'N/A'}. Current coordinates: lat=${lat ?? 'N/A'}, lng=${lng ?? 'N/A'}. Safety coordinators have been notified.`,
+          text: `An emergency SOS alert was activated for ${prefRes.rows[0].contact_name || 'your contact'} on trip #${tripId ?? 'N/A'}. Current coordinates: lat=${lat ?? 'N/A'}, lng=${lng ?? 'N/A'}. Safety coordinators have been notified.`,
         });
       }
     } catch {

@@ -1,14 +1,21 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { bookingApi, routingApi, safetyApi } from '../api/client';
-import { ShuttleTrip, WaitlistEntry } from '../types';
+import { ShuttleTrip, User, WaitlistEntry } from '../types';
 import { SharedRouteMap, MapCoordinate, SharedMapMarker } from '../components/SharedRouteMap';
 import { acquireCurrentGpsPosition, haversineMeters } from '../utils/geolocation';
+import {
+  findNearestShuttleStop,
+  isValidCoord,
+  resolveActiveCommutePlan,
+} from '../utils/commutePreferences';
 
 interface BookRideProps {
+  user?: User | null;
   onSelectTrip: (tripId: number, partySize: number) => void;
   onNavigateHome: () => void;
   onNavigateToBookings?: () => void;
   onNavigateToCarpool?: () => void;
+  onNavigateToPreferences?: () => void;
 }
 
 const CORRIDOR_CHIPS: { label: string; icon: string; pickup?: string; destination?: string }[] = [
@@ -21,10 +28,16 @@ const CORRIDOR_CHIPS: { label: string; icon: string; pickup?: string; destinatio
 ];
 
 export const BookRide: React.FC<BookRideProps> = ({
+  user,
   onSelectTrip,
   onNavigateToBookings,
   onNavigateToCarpool,
+  onNavigateToPreferences,
 }) => {
+  const commutePlan = useMemo(
+    () => resolveActiveCommutePlan(user?.preferences),
+    [user?.preferences]
+  );
   const [trips, setTrips] = useState<ShuttleTrip[]>([]);
   const [allKnownStops, setAllKnownStops] = useState<{ name: string; lat: number; lng: number }[]>([]);
   const [loading, setLoading] = useState(true);
@@ -236,8 +249,72 @@ export const BookRide: React.FC<BookRideProps> = ({
 
   const selectedStops = useMemo(() => extractValidStops(selectedTrip), [selectedTrip]);
 
+  const nearestHomeStop = useMemo(
+    () =>
+      findNearestShuttleStop(
+        allKnownStops,
+        user?.preferences?.homeAddress,
+        user?.preferences?.homeCoord
+      ),
+    [allKnownStops, user?.preferences?.homeAddress, user?.preferences?.homeCoord]
+  );
+
+  const nearestOfficeStop = useMemo(
+    () =>
+      findNearestShuttleStop(
+        allKnownStops,
+        user?.preferences?.officeAddress || user?.preferences?.workHub,
+        user?.preferences?.officeCoord
+      ),
+    [
+      allKnownStops,
+      user?.preferences?.officeAddress,
+      user?.preferences?.workHub,
+      user?.preferences?.officeCoord,
+    ]
+  );
+
+  // Auto-highlight the shuttle corridor that best serves the user's saved Home/Office preference on initial load
+  useEffect(() => {
+    if (trips.length <= 1 || pickup || destination) return;
+    const targetStart =
+      commutePlan.direction === 'to_office' ? nearestHomeStop?.stop : nearestOfficeStop?.stop;
+    const targetEnd =
+      commutePlan.direction === 'to_office' ? nearestOfficeStop?.stop : nearestHomeStop?.stop;
+    if (!targetStart && !targetEnd) return;
+
+    const bestIdx = trips.findIndex((t) => {
+      const names = extractValidStops(t).map((s) => s.name.toLowerCase());
+      const hasStart = targetStart ? names.includes(targetStart.name.toLowerCase()) : true;
+      const hasEnd = targetEnd ? names.includes(targetEnd.name.toLowerCase()) : true;
+      return hasStart && hasEnd;
+    });
+    if (bestIdx > 0) {
+      setSelectedTripIndex(bestIdx);
+    }
+  }, [trips, nearestHomeStop, nearestOfficeStop, commutePlan.direction]);
+
+  const handleApplySavedCommute = async (dir: 'to_office' | 'to_home') => {
+    const fromMatch = dir === 'to_office' ? nearestHomeStop : nearestOfficeStop;
+    const toMatch = dir === 'to_office' ? nearestOfficeStop : nearestHomeStop;
+
+    const nextPickup = fromMatch?.stop.name || '';
+    const nextDest =
+      toMatch && toMatch.stop.name !== nextPickup ? toMatch.stop.name : '';
+
+    setPickup(nextPickup);
+    setDestination(nextDest);
+    setWaitlistSuccess(null);
+    await fetchTrips({
+      origin: nextPickup || undefined,
+      destination: nextDest || undefined,
+      date: travelDate || undefined,
+      seatsNeeded: partySize,
+    });
+  };
+
   const mapMarkers: SharedMapMarker[] = useMemo(() => {
-    return selectedStops.map((s, idx) => ({
+    const stopMarkers: SharedMapMarker[] = selectedStops.map((s, idx) => ({
       lat: s.lat,
       lng: s.lng,
       label: String(idx + 1),
@@ -249,7 +326,35 @@ export const BookRide: React.FC<BookRideProps> = ({
             ? '#ba1a1a'
             : '#005db7',
     }));
-  }, [selectedStops]);
+
+    if (isValidCoord(user?.preferences?.homeCoord)) {
+      stopMarkers.push({
+        lat: user!.preferences!.homeCoord!.lat,
+        lng: user!.preferences!.homeCoord!.lng,
+        label: 'H',
+        title: `Saved Home: ${user?.preferences?.homeAddress || 'Home Pickup'}`,
+        color: '#4f46e5',
+      });
+    }
+    if (isValidCoord(user?.preferences?.officeCoord)) {
+      stopMarkers.push({
+        lat: user!.preferences!.officeCoord!.lat,
+        lng: user!.preferences!.officeCoord!.lng,
+        label: 'W',
+        title: `Saved Office: ${user?.preferences?.officeAddress || user?.preferences?.workHub || 'Office Hub'}`,
+        color: '#7c3aed',
+      });
+    }
+
+    return stopMarkers;
+  }, [
+    selectedStops,
+    user?.preferences?.homeCoord,
+    user?.preferences?.officeCoord,
+    user?.preferences?.homeAddress,
+    user?.preferences?.officeAddress,
+    user?.preferences?.workHub,
+  ]);
 
   return (
     <div className="w-full max-w-lg mx-auto px-3 py-2.5 pb-8 flex flex-col gap-3 font-sans bg-surface">
@@ -394,6 +499,44 @@ export const BookRide: React.FC<BookRideProps> = ({
             </button>
 
             <div className="flex gap-1.5 overflow-x-auto pt-0.5 no-scrollbar">
+              {(nearestHomeStop || nearestOfficeStop) && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleApplySavedCommute('to_office')}
+                    className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold whitespace-nowrap transition-colors cursor-pointer ${
+                      nearestHomeStop &&
+                      pickup === nearestHomeStop.stop.name &&
+                      (!nearestOfficeStop ||
+                        nearestOfficeStop.stop.name === nearestHomeStop.stop.name ||
+                        destination === nearestOfficeStop.stop.name)
+                        ? 'bg-primary text-on-primary'
+                        : 'bg-primary/10 text-primary border border-primary/30 hover:bg-primary/20'
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-[14px]">home_work</span>
+                    <span>Home → Office</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleApplySavedCommute('to_home')}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold whitespace-nowrap bg-secondary/10 text-secondary border border-secondary/30 hover:bg-secondary/20 transition-colors cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[14px]">swap_horiz</span>
+                    <span>Office → Home</span>
+                  </button>
+                </>
+              )}
+              {!commutePlan.hasSavedRoute && onNavigateToPreferences && (
+                <button
+                  type="button"
+                  onClick={onNavigateToPreferences}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold whitespace-nowrap bg-primary/10 text-primary border border-primary/25 cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[14px]">tune</span>
+                  <span>Set Daily Route</span>
+                </button>
+              )}
               {CORRIDOR_CHIPS.map((chip) => {
                 const isActive =
                   (chip.pickup || '') === pickup && (chip.destination || '') === destination;
@@ -416,6 +559,29 @@ export const BookRide: React.FC<BookRideProps> = ({
             </div>
           </>
         )}
+
+        {commutePlan.transitMode === 'multimodal' &&
+          nearestHomeStop &&
+          nearestHomeStop.distanceM > 350 && (
+            <div className="bg-secondary/10 border border-secondary/25 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
+              <div className="min-w-0 text-on-surface">
+                <span className="font-bold text-secondary">Multi-Modal Feeder: </span>
+                <span>
+                  Home is {(nearestHomeStop.distanceM / 1000).toFixed(1)} km from{' '}
+                  <strong>{nearestHomeStop.stop.name}</strong> stop.
+                </span>
+              </div>
+              {onNavigateToCarpool && (
+                <button
+                  type="button"
+                  onClick={onNavigateToCarpool}
+                  className="px-2.5 py-1 rounded-lg bg-secondary text-on-secondary font-bold shrink-0 cursor-pointer"
+                >
+                  Carpool Leg
+                </button>
+              )}
+            </div>
+          )}
       </div>
 
       {/* 2. Isolated Shuttle Route Map (Unobstructed view of road path & numbered stops) */}

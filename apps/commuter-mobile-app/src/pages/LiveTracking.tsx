@@ -8,26 +8,38 @@ import {
   CarpoolTripDetails,
   RideMatchItem,
 } from '../api/client';
-import { ShuttleTrip, MyBooking } from '../types';
+import { ShuttleTrip, MyBooking, User } from '../types';
 import { SharedRouteMap, MapCoordinate, SharedMapMarker } from '../components/SharedRouteMap';
 import {
   startReliableGpsWatch,
   reverseGeocodeName,
   haversineMeters,
 } from '../utils/geolocation';
+import { resolveActiveCommutePlan } from '../utils/commutePreferences';
 
 interface LiveTrackingProps {
+  user?: User | null;
   tripId?: number;
   onOpenSos: () => void;
   onBack: () => void;
   onNavigateToBooking?: () => void;
+  onNavigateToPreferences?: () => void;
 }
 
 export const LiveTracking: React.FC<LiveTrackingProps> = ({
+  user,
   tripId: propTripId,
   onOpenSos,
   onNavigateToBooking,
+  onNavigateToPreferences,
 }) => {
+  const commutePlan = useMemo(
+    () => resolveActiveCommutePlan(user?.preferences),
+    [user?.preferences]
+  );
+  const proximityAlertsEnabled = commutePlan.proximityAlerts;
+  const proximityRadiusM = commutePlan.proximityRadiusM;
+  const tripUpdatesEnabled = user?.preferences?.notifications?.tripUpdates ?? true;
   const [activeTripId, setActiveTripId] = useState<number | null>(propTripId ?? null);
   const [myBookings, setMyBookings] = useState<MyBooking[]>([]);
   const [myCarpoolMatches, setMyCarpoolMatches] = useState<RideMatchItem[]>([]);
@@ -73,11 +85,17 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
   const [showDriverModal, setShowDriverModal] = useState<boolean>(false);
   const [sosStatus, setSosStatus] = useState<'idle' | 'sending' | 'active' | 'error'>('idle');
   const [sosErrorMsg, setSosErrorMsg] = useState<string | null>(null);
+  const [proximityDismissed, setProximityDismissed] = useState<boolean>(false);
+  const [tripUpdateToast, setTripUpdateToast] = useState<string | null>(null);
+  const [notifPerm, setNotifPerm] = useState<string>(() =>
+    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
+  );
 
   const wsRef = useRef<WebSocket | null>(null);
   const keepaliveTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastGeocodedRiderRef = useRef<MapCoordinate | null>(null);
   const lastRoutedRiderRef = useRef<MapCoordinate | null>(null);
+  const notifiedProximityTripRef = useRef<number | null>(null);
 
   // Watch passenger's own real GPS for the "You" marker
   useEffect(() => {
@@ -346,6 +364,16 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
 
           if (msg.type === 'trip_status' && msg.status) {
             setRideStatus(msg.status);
+            if (tripUpdatesEnabled) {
+              const label =
+                msg.status === 'in_progress'
+                  ? 'Your driver started the ride — live GPS tracking active!'
+                  : msg.status === 'completed'
+                    ? 'Trip marked completed.'
+                    : `Trip status updated: ${String(msg.status).replace('_', ' ')}`;
+              setTripUpdateToast(label);
+              setTimeout(() => setTripUpdateToast(null), 6000);
+            }
           }
 
           if (msg.type === 'location') {
@@ -499,6 +527,85 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
   const totalTripChoices =
     uniqueCarpoolOptions.length + myBookings.length + availableTrips.length;
 
+  // Resolve passenger's real pickup coordinate for Proximity Alerts (live GPS -> pickup stop -> saved Home/Office GPS)
+  const pickupReference = useMemo((): { coord: MapCoordinate; label: string } | null => {
+    if (userLocation) {
+      return {
+        coord: { lat: userLocation.lat, lng: userLocation.lng },
+        label: 'your live GPS',
+      };
+    }
+    if (commutePlan.originCoord) {
+      return {
+        coord: commutePlan.originCoord,
+        label: commutePlan.originName || 'your saved pickup',
+      };
+    }
+    if (activeStops.length > 0) {
+      return {
+        coord: { lat: Number(activeStops[0].lat), lng: Number(activeStops[0].lng) },
+        label: String(activeStops[0].name || activeStops[0].stopName || 'pickup stop'),
+      };
+    }
+    return null;
+  }, [userLocation, commutePlan.originCoord, commutePlan.originName, activeStops]);
+
+  const pickupDistanceM = useMemo((): number | null => {
+    if (!vehicleLocation || !pickupReference) return null;
+    return Math.round(haversineMeters(vehicleLocation, pickupReference.coord));
+  }, [vehicleLocation, pickupReference]);
+
+  const isWithinProximity = Boolean(
+    proximityAlertsEnabled &&
+      rideStatus === 'in_progress' &&
+      pickupDistanceM !== null &&
+      pickupDistanceM <= proximityRadiusM
+  );
+
+  // Fire haptic + browser notification once per trip when driver enters user's configured proximity radius
+  useEffect(() => {
+    if (!isWithinProximity || !activeTripId || !pickupReference || pickupDistanceM === null) {
+      return;
+    }
+    if (notifiedProximityTripRef.current === activeTripId) return;
+    notifiedProximityTripRef.current = activeTripId;
+    setProximityDismissed(false);
+
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate([180, 90, 180]);
+      } catch {
+        // Ignore if user gesture required
+      }
+    }
+
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      try {
+        new Notification('Ride Approaching Pickup', {
+          body: `${driverDisplayName} is ${pickupDistanceM}m from ${pickupReference.label}.`,
+        });
+      } catch {
+        // Ignore WebView notification unsupported error
+      }
+    }
+  }, [
+    isWithinProximity,
+    activeTripId,
+    pickupReference,
+    pickupDistanceM,
+    driverDisplayName,
+  ]);
+
+  const handleEnableBrowserNotifications = async () => {
+    if (typeof Notification === 'undefined') return;
+    try {
+      const res = await Notification.requestPermission();
+      setNotifPerm(res);
+    } catch {
+      // Ignore permission prompt errors
+    }
+  };
+
   const etaLabel =
     etaFromRiderMin !== null
       ? `ETA ${etaFromRiderMin} min`
@@ -633,6 +740,59 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
           <div className="px-3 py-2 rounded-xl bg-error text-on-error text-xs flex items-center justify-between">
             <span className="font-bold">Safety Dispatch Alerted · Emergency Team Responding</span>
             <span className="text-[10px] bg-white/20 px-2 py-0.5 rounded font-bold">ACTIVE</span>
+          </div>
+        )}
+
+        {tripUpdateToast && (
+          <div className="px-3 py-2 rounded-xl bg-primary text-on-primary text-xs font-semibold flex items-center justify-between gap-2 shadow-sm">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="material-symbols-outlined text-[16px] shrink-0">info</span>
+              <span className="truncate">{tripUpdateToast}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTripUpdateToast(null)}
+              className="text-on-primary/80 hover:text-on-primary cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-[15px]">close</span>
+            </button>
+          </div>
+        )}
+
+        {isWithinProximity && !proximityDismissed && pickupDistanceM !== null && pickupReference && (
+          <div className="px-3 py-2 rounded-xl bg-emerald-700 text-white text-xs flex items-center justify-between gap-2 shadow-sm">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="material-symbols-outlined text-[18px] shrink-0">
+                notifications_active
+              </span>
+              <div className="min-w-0">
+                <span className="font-bold block truncate">
+                  Proximity Alert: {driverDisplayName.split(' ')[0]} is {pickupDistanceM}m away!
+                </span>
+                <span className="text-[10px] text-emerald-100 block truncate">
+                  Within your {proximityRadiusM}m alert zone ({pickupReference.label})
+                </span>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {notifPerm === 'default' && (
+                <button
+                  type="button"
+                  onClick={handleEnableBrowserNotifications}
+                  className="px-2 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-[10px] font-bold cursor-pointer"
+                >
+                  Push On
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setProximityDismissed(true)}
+                aria-label="Dismiss proximity alert"
+                className="p-0.5 rounded hover:bg-white/20 cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[16px]">close</span>
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -839,6 +999,28 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
                 <span className="font-bold text-primary uppercase">
                   {rideStatus.replace('_', ' ')}
                 </span>
+              </div>
+              <div className="flex justify-between items-center py-1">
+                <span className="text-on-surface-variant">Proximity Alerts</span>
+                <div className="flex items-center gap-2">
+                  <span className="font-bold text-on-surface">
+                    {proximityAlertsEnabled
+                      ? `On (≤ ${proximityRadiusM}m${pickupDistanceM !== null ? ` · now ${pickupDistanceM}m` : ''})`
+                      : 'Muted'}
+                  </span>
+                  {onNavigateToPreferences && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowDriverModal(false);
+                        onNavigateToPreferences();
+                      }}
+                      className="text-secondary font-bold underline cursor-pointer"
+                    >
+                      Configure
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 

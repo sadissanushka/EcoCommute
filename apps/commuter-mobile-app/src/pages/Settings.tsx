@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { User, getAvatarInitials } from '../types';
 import { authApi, bookingApi, walletApi } from '../api/client';
+import { searchRealPlaces } from '../utils/geolocation';
+import { format12HourTime } from '../utils/commutePreferences';
 
 interface SettingsProps {
   user: User | null;
@@ -41,7 +43,9 @@ export const Settings: React.FC<SettingsProps> = ({
   const [isEditingProfile, setIsEditingProfile] = useState<boolean>(false);
   const [fullName, setFullName] = useState<string>(user?.fullName || '');
   const [phone, setPhone] = useState<string>(user?.phone || '');
-  const [workHub, setWorkHub] = useState<string>(user?.preferences?.workHub || '');
+  const [workHub, setWorkHub] = useState<string>(
+    user?.preferences?.workHub || user?.preferences?.officeAddress || ''
+  );
   const [emergencyContact, setEmergencyContact] = useState<string>(user?.preferences?.emergencyContact || '');
   const [savingProfile, setSavingProfile] = useState<boolean>(false);
   const [profileToast, setProfileToast] = useState<string | null>(null);
@@ -68,7 +72,7 @@ export const Settings: React.FC<SettingsProps> = ({
     if (user) {
       setFullName(user.fullName || '');
       setPhone(user.phone || '');
-      setWorkHub(user.preferences?.workHub || '');
+      setWorkHub(user.preferences?.workHub || user.preferences?.officeAddress || '');
       setEmergencyContact(user.preferences?.emergencyContact || '');
       setTripUpdates(user.preferences?.notifications?.tripUpdates ?? true);
       setPassAlerts(user.preferences?.notifications?.passAlerts ?? true);
@@ -112,11 +116,24 @@ export const Settings: React.FC<SettingsProps> = ({
     try {
       setSavingProfile(true);
       setProfileToast(null);
+      const trimmedHub = workHub.trim();
+      let nextOfficeCoord = user?.preferences?.officeCoord ?? null;
+      if (
+        trimmedHub &&
+        trimmedHub !== (user?.preferences?.workHub || user?.preferences?.officeAddress || '')
+      ) {
+        const matches = await searchRealPlaces(trimmedHub);
+        if (matches.length > 0) {
+          nextOfficeCoord = { lat: matches[0].lat, lng: matches[0].lng };
+        }
+      }
       const updatedUser = await authApi.updateMe({
         fullName: fullName.trim(),
         phone: phone.trim() || null,
         preferences: {
-          workHub: workHub.trim(),
+          workHub: trimmedHub,
+          officeAddress: trimmedHub,
+          officeCoord: trimmedHub ? nextOfficeCoord : null,
           emergencyContact: emergencyContact.trim(),
         },
       });
@@ -226,7 +243,7 @@ export const Settings: React.FC<SettingsProps> = ({
                   if (isEditingProfile && user) {
                     setFullName(user.fullName || '');
                     setPhone(user.phone || '');
-                    setWorkHub(user.preferences?.workHub || '');
+                    setWorkHub(user.preferences?.workHub || user.preferences?.officeAddress || '');
                     setEmergencyContact(user.preferences?.emergencyContact || '');
                   }
                   setIsEditingProfile(!isEditingProfile);
@@ -465,7 +482,17 @@ export const Settings: React.FC<SettingsProps> = ({
             <div className="w-9 h-9 rounded-lg bg-surface-container-high flex items-center justify-center text-on-surface-variant shrink-0">
               <span className="material-symbols-outlined text-[20px]">tune</span>
             </div>
-            <span className="text-sm font-medium text-on-surface truncate">Commute Preferences</span>
+            <div className="min-w-0">
+              <span className="text-sm font-medium text-on-surface truncate block">
+                Commute Preferences
+              </span>
+              <span className="text-[11px] text-on-surface-variant truncate block">
+                {user?.preferences?.homeAddress &&
+                (user?.preferences?.officeAddress || user?.preferences?.workHub)
+                  ? `${user.preferences.transitMode === 'carpool' ? 'Carpool' : user.preferences.transitMode === 'multimodal' ? 'Multi-Modal' : 'Shuttle'} · ${format12HourTime(user.preferences.morningTime, '08:00')}`
+                  : 'Set Home & Office GPS, schedule & alerts'}
+              </span>
+            </div>
           </div>
           <span className="material-symbols-outlined text-on-surface-variant text-[20px]">chevron_right</span>
         </button>

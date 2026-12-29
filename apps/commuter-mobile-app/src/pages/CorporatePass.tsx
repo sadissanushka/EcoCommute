@@ -137,6 +137,28 @@ export const CorporatePass: React.FC<CorporatePassProps> = ({ user }) => {
       </div>
 
       <div className="flex flex-col w-full px-4 pt-3 gap-3">
+        {passData && (user?.preferences?.notifications?.passAlerts ?? true) && (
+          <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 text-xs flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="material-symbols-outlined text-[18px] text-emerald-700 shrink-0">
+                notifications_active
+              </span>
+              <span className="font-medium truncate">
+                Pass Alert: Departure{' '}
+                <strong>
+                  {passData.departAt
+                    ? new Date(passData.departAt).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })
+                    : 'Scheduled'}
+                </strong>{' '}
+                · TOTP refreshes every 30s
+              </span>
+            </div>
+          </div>
+        )}
+
         {/* Micro Status / Notice */}
         <div className="flex items-center justify-between py-1">
           <div className="flex items-center gap-1.5">

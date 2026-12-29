@@ -19,32 +19,15 @@ export const Wallet: React.FC = () => {
   const [walletError, setWalletError] = useState<string | null>(null);
   const [walletNotice, setWalletNotice] = useState<string | null>(null);
 
-  // Live CPC/CEB fuel prices from wallet-service
-  const [fuelPrices, setFuelPrices] = useState<Record<string, number>>({});
-
-  // Carbon & Fair Split Calculator State (Module 3 real calculation)
-  const [calcDistance, setCalcDistance] = useState(18);
-  const [calcFuelType, setCalcFuelType] = useState('ELECTRIC');
-  const [calcPassengers, setCalcPassengers] = useState(3);
-  const [carbonResult, setCarbonResult] = useState<{
-    co2AvoidedKg: number;
-    fuelCostLkr: number;
-  }>({
-    co2AvoidedKg: 0,
-    fuelCostLkr: 0,
-  });
-
   const refreshWallet = async () => {
     try {
       setLoadingWallet(true);
-      const [bal, txs, prices] = await Promise.all([
+      const [bal, txs] = await Promise.all([
         walletApi.getBalance(),
         walletApi.getTransactions(),
-        walletApi.getFuelPrices(),
       ]);
       setBalance(bal);
       setTransactions(txs);
-      setFuelPrices(prices);
     } catch (err: any) {
       setWalletError(err.message || 'Failed to load wallet ledger.');
     } finally {
@@ -55,30 +38,6 @@ export const Wallet: React.FC = () => {
   useEffect(() => {
     refreshWallet();
   }, []);
-
-  useEffect(() => {
-    let active = true;
-    walletApi
-      .calculateCarbon({
-        distanceKm: calcDistance,
-        fuelType: calcFuelType,
-        passengers: calcPassengers,
-        priceMinorPerLitre: fuelPrices[calcFuelType],
-      })
-      .then((res) => {
-        if (!active) return;
-        setCarbonResult({
-          co2AvoidedKg: res.data.co2AvoidedKg,
-          fuelCostLkr: res.data.fuelCostLkr,
-        });
-      })
-      .catch((err) => {
-        console.warn('Carbon calculation failed:', err);
-      });
-    return () => {
-      active = false;
-    };
-  }, [calcDistance, calcFuelType, calcPassengers, fuelPrices]);
 
   const handleAddFunds = async () => {
     try {
@@ -179,87 +138,7 @@ export const Wallet: React.FC = () => {
         </button>
       </section>
 
-      {/* 3. DEFRA 2024 Carbon & Fair Split Calculator */}
-      <section className="my-2 bg-surface-container-low p-4 rounded-2xl shadow-sm border border-outline-variant/30 flex flex-col gap-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <span className="material-symbols-outlined text-primary text-[20px]">calculate</span>
-            <h2 className="text-xs font-bold text-on-surface uppercase tracking-wider">
-              DEFRA Carbon & Fair-Split Engine
-            </h2>
-          </div>
-          <span className="text-[10px] bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-full">
-            DEFRA 2024
-          </span>
-        </div>
-
-        {/* Sliders and inputs */}
-        <div className="space-y-3 pt-1">
-          <div>
-            <div className="flex justify-between text-xs font-semibold text-on-surface mb-1">
-              <span>Commute Distance</span>
-              <span className="text-primary font-bold">{calcDistance} km</span>
-            </div>
-            <input
-              type="range"
-              min="2"
-              max="60"
-              value={calcDistance}
-              onChange={(e) => setCalcDistance(parseInt(e.target.value, 10))}
-              className="w-full accent-primary cursor-pointer"
-            />
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className="text-[10px] font-semibold text-outline block mb-1">Powertrain</label>
-              <select
-                value={calcFuelType}
-                onChange={(e) => setCalcFuelType(e.target.value)}
-                className="w-full bg-surface-container text-xs p-2 rounded-xl outline-none border border-outline-variant/40"
-              >
-                <option value="ELECTRIC">Electric EV (Zero)</option>
-                <option value="HYBRID">Hybrid Petrol</option>
-                <option value="AUTO_DIESEL">Diesel Shuttle</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="text-[10px] font-semibold text-outline block mb-1">Riders</label>
-              <select
-                value={calcPassengers}
-                onChange={(e) => setCalcPassengers(parseInt(e.target.value, 10))}
-                className="w-full bg-surface-container text-xs p-2 rounded-xl outline-none border border-outline-variant/40"
-              >
-                <option value="1">1 Passenger (Solo)</option>
-                <option value="2">2 Passengers</option>
-                <option value="3">3 Passengers (Optimal)</option>
-                <option value="4">4 Passengers (Full)</option>
-              </select>
-            </div>
-          </div>
-
-          {/* Metric Outputs */}
-          <div className="grid grid-cols-2 gap-2 pt-1">
-            <div className="bg-surface-container-lowest p-2.5 rounded-xl border border-primary/20 text-center">
-              <span className="text-[10px] text-outline uppercase font-semibold">CO2 Avoided</span>
-              <div className="text-base font-bold text-primary flex items-center justify-center gap-1">
-                <span className="material-symbols-outlined text-[16px]">eco</span>
-                <span>{carbonResult.co2AvoidedKg} kg</span>
-              </div>
-            </div>
-
-            <div className="bg-surface-container-lowest p-2.5 rounded-xl border border-secondary/20 text-center">
-              <span className="text-[10px] text-outline uppercase font-semibold">Rider Fair Share</span>
-              <div className="text-base font-bold text-secondary">
-                LKR {(carbonResult.fuelCostLkr / calcPassengers).toFixed(2)}
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* 4. Pending Claims & Activity History */}
+      {/* 3. Pending Claims & Activity History */}
       <section className="my-2 flex flex-col gap-2">
         <div className="flex justify-between items-center px-1">
           <h2 className="text-xs font-bold text-on-surface uppercase tracking-wider">

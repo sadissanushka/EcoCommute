@@ -390,12 +390,14 @@ export const App: React.FC = () => {
             onNavigateToWallet={() => setViewMode('wallet')}
             onNavigateToSos={() => setViewMode('sos')}
             onNavigateToPass={() => setViewMode('pass')}
+            onNavigateToPreferences={() => setViewMode('preferences')}
             onNavigateToDriver={() => setViewMode('driver')}
           />
         )}
 
         {viewMode === 'booking' && (
           <BookRide
+            user={currentUser}
             onSelectTrip={(tripId, partySize) => {
               setSelectedTripId(tripId);
               setSelectedPartySize(partySize || 1);
@@ -404,6 +406,7 @@ export const App: React.FC = () => {
             onNavigateHome={() => setViewMode('home')}
             onNavigateToBookings={() => setViewMode('bookings')}
             onNavigateToCarpool={() => setViewMode('rides')}
+            onNavigateToPreferences={() => setViewMode('preferences')}
           />
         )}
 
@@ -419,6 +422,7 @@ export const App: React.FC = () => {
 
         {viewMode === 'seats' && selectedTripId === null && (
           <BookRide
+            user={currentUser}
             onSelectTrip={(tripId, partySize) => {
               setSelectedTripId(tripId);
               setSelectedPartySize(partySize || 1);
@@ -427,19 +431,22 @@ export const App: React.FC = () => {
             onNavigateHome={() => setViewMode('home')}
             onNavigateToBookings={() => setViewMode('bookings')}
             onNavigateToCarpool={() => setViewMode('rides')}
+            onNavigateToPreferences={() => setViewMode('preferences')}
           />
         )}
 
         {viewMode === 'tracking' && (
           <LiveTracking
+            user={currentUser}
             tripId={selectedTripId ?? undefined}
             onOpenSos={() => setViewMode('sos')}
             onBack={() => setViewMode('home')}
             onNavigateToBooking={() => setViewMode('booking')}
+            onNavigateToPreferences={() => setViewMode('preferences')}
           />
         )}
 
-        {viewMode === 'sos' && <EmergencySos onBack={() => setViewMode('home')} />}
+        {viewMode === 'sos' && <EmergencySos user={currentUser} onBack={() => setViewMode('home')} />}
 
         {viewMode === 'rides' && (
           <RideMatching
@@ -452,6 +459,7 @@ export const App: React.FC = () => {
               setSelectedTripId(tripId);
               setViewMode('tracking');
             }}
+            onNavigateToPreferences={() => setViewMode('preferences')}
           />
         )}
 
@@ -547,6 +555,7 @@ export const App: React.FC = () => {
       {/* Publish Carpool Ride Modal */}
       <PublishRideModal
         isOpen={showPublishModal}
+        user={currentUser}
         onClose={() => setShowPublishModal(false)}
         onPublished={(data) => {
           if (data?.tripId) {

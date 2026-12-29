@@ -1,24 +1,38 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { getCachedUser, routingApi } from '../api/client';
+import { User } from '../types';
 import { SharedRouteMap, MapCoordinate, SharedMapMarker } from '../components/SharedRouteMap';
+import { RideCarbonSplitCard, PowertrainType } from '../components/RideCarbonSplitCard';
 import {
   acquireCurrentGpsPosition,
   reverseGeocodeName,
   searchRealPlaces,
   PlaceOption,
 } from '../utils/geolocation';
+import {
+  isValidCoord,
+  resolveActiveCommutePlan,
+  to24HourTime,
+} from '../utils/commutePreferences';
 
 interface PublishRideModalProps {
   isOpen: boolean;
+  user?: User | null;
   onClose: () => void;
   onPublished?: (data: any) => void;
 }
 
 export const PublishRideModal: React.FC<PublishRideModalProps> = ({
   isOpen,
+  user,
   onClose,
   onPublished,
 }) => {
+  const activeUser = user ?? getCachedUser();
+  const commutePlan = useMemo(
+    () => resolveActiveCommutePlan(activeUser?.preferences),
+    [activeUser?.preferences]
+  );
   const [originQuery, setOriginQuery] = useState('');
   const [originCoord, setOriginCoord] = useState<{ lat: number; lng: number } | null>(null);
   const [originResults, setOriginResults] = useState<PlaceOption[]>([]);
@@ -31,24 +45,68 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
   const [routePath, setRoutePath] = useState<MapCoordinate[]>([]);
   const [routeDistanceKm, setRouteDistanceKm] = useState<number | null>(null);
 
-  const [departureDate, setDepartureDate] = useState(() => new Date().toISOString().split('T')[0]);
-  const [departureTime, setDepartureTime] = useState('08:15');
+  const [departureDate, setDepartureDate] = useState(() => commutePlan.nextDateIso);
+  const [departureTime, setDepartureTime] = useState(() => commutePlan.targetTime24);
   const [availableSeats, setAvailableSeats] = useState(3);
-  const [vehicle, setVehicle] = useState('');
-  const [womenOnly, setWomenOnly] = useState(false);
+  const [fuelType, setFuelType] = useState<PowertrainType>('HYBRID');
+  const [vehicle, setVehicle] = useState(() => activeUser?.preferences?.defaultVehicle || '');
+  const [womenOnly, setWomenOnly] = useState(() => commutePlan.womenOnly);
 
   const [locatingField, setLocatingField] = useState<'origin' | 'destination' | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  // Automatically acquire the user's actual live GPS location for Pickup when modal opens
+  const applySavedCommuteDirection = (dir: 'to_office' | 'to_home') => {
+    const prefs = activeUser?.preferences;
+    const hCoord = isValidCoord(prefs?.homeCoord) ? prefs!.homeCoord! : null;
+    const hName = prefs?.homeAddress || '';
+    const wCoord = isValidCoord(prefs?.officeCoord) ? prefs!.officeCoord! : null;
+    const wName = prefs?.officeAddress || prefs?.workHub || '';
+
+    if (dir === 'to_office') {
+      if (hCoord || hName) {
+        setOriginCoord(hCoord);
+        setOriginQuery(hName);
+      }
+      if (wCoord || wName) {
+        setDestCoord(wCoord);
+        setDestQuery(wName);
+      }
+      setDepartureTime(to24HourTime(prefs?.morningTime, '08:00'));
+    } else {
+      if (wCoord || wName) {
+        setOriginCoord(wCoord);
+        setOriginQuery(wName);
+      }
+      if (hCoord || hName) {
+        setDestCoord(hCoord);
+        setDestQuery(hName);
+      }
+      setDepartureTime(to24HourTime(prefs?.eveningTime, '17:30'));
+    }
+    setOriginResults([]);
+    setDestResults([]);
+  };
+
+  // Automatically acquire the user's actual live GPS location for Pickup & prefill saved destination/schedule when modal opens
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
+
+    setDepartureDate(commutePlan.nextDateIso);
+    setDepartureTime(commutePlan.targetTime24);
+    setWomenOnly(commutePlan.womenOnly);
+    if (activeUser?.preferences?.defaultVehicle && !vehicle) {
+      setVehicle(activeUser.preferences.defaultVehicle);
+    }
+    if (!destCoord && commutePlan.destinationCoord) {
+      setDestCoord(commutePlan.destinationCoord);
+      setDestQuery(commutePlan.destinationName);
+    }
 
     if (!originCoord) {
       setLocatingField('origin');
@@ -59,7 +117,10 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
           setOriginQuery(label);
         })
         .catch(() => {
-          // Wait for user to tap Use GPS, search, or tap on map
+          if (commutePlan.originCoord) {
+            setOriginCoord(commutePlan.originCoord);
+            setOriginQuery(commutePlan.originName);
+          }
         })
         .finally(() => setLocatingField(null));
     }
@@ -312,17 +373,37 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
 
           {/* Origin & Destination with Real GPS + Address Search */}
           <div className="space-y-2.5 p-3.5 bg-surface-container-low rounded-xl">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold uppercase tracking-wider text-primary">
                 Real GPS / Map Route
               </span>
-              <button
-                type="button"
-                onClick={handleSwap}
-                className="text-xs text-secondary font-semibold hover:underline cursor-pointer"
-              >
-                Swap A ↔ B
-              </button>
+              <div className="flex items-center gap-1.5">
+                {(commutePlan.hasHome || commutePlan.hasOffice) && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => applySavedCommuteDirection('to_office')}
+                      className="px-2 py-0.5 rounded-full bg-primary/10 text-primary text-[10px] font-bold hover:bg-primary/20 cursor-pointer"
+                    >
+                      Home→Office
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applySavedCommuteDirection('to_home')}
+                      className="px-2 py-0.5 rounded-full bg-secondary/10 text-secondary text-[10px] font-bold hover:bg-secondary/20 cursor-pointer"
+                    >
+                      Office→Home
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={handleSwap}
+                  className="text-xs text-secondary font-semibold hover:underline cursor-pointer"
+                >
+                  Swap A ↔ B
+                </button>
+              </div>
             </div>
 
             {/* Pickup Origin */}
@@ -549,6 +630,13 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
               </span>
             </label>
           </div>
+
+          <RideCarbonSplitCard
+            distanceKm={routeDistanceKm}
+            seats={availableSeats}
+            fuelType={fuelType}
+            onChangeFuelType={setFuelType}
+          />
 
           {/* Action Buttons */}
           <div className="flex items-center justify-end gap-3 pt-1">
