@@ -815,7 +815,7 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
                           <div className="flex items-center gap-1.5">
                             <span className="text-sm font-bold text-on-surface">{m.driverName}</span>
                             {isLive && (
-                              <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-extrabold animate-pulse">
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-extrabold">
                                 LIVE
                               </span>
                             )}
@@ -935,7 +935,7 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
                             </span>
                           )}
                           {isLive && (
-                            <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-600 text-white animate-pulse">
+                            <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-600 text-white">
                               LIVE · EN ROUTE
                             </span>
                           )}
@@ -1063,7 +1063,7 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
                       <span
                         className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${
                           isLive
-                            ? 'bg-emerald-600 text-white animate-pulse'
+                            ? 'bg-emerald-600 text-white'
                             : isCompleted
                               ? 'bg-slate-200 text-slate-700'
                               : 'bg-secondary-fixed text-on-secondary-fixed'
@@ -1160,7 +1160,7 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
                             Driver: {m.driverName || 'Corporate Host'}
                           </span>
                           {isLive && (
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-extrabold animate-pulse">
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-extrabold">
                               RIDE STARTED · LIVE GPS
                             </span>
                           )}

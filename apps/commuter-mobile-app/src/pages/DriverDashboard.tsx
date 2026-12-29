@@ -205,7 +205,7 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
                   <span
                     className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase ${
                       isLive
-                        ? 'bg-emerald-600 text-white animate-pulse'
+                        ? 'bg-emerald-600 text-white'
                         : isDone
                           ? 'bg-slate-200 text-slate-700'
                           : 'bg-secondary-fixed text-on-secondary-fixed'

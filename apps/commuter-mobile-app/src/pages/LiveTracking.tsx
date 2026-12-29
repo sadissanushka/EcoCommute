@@ -10,6 +10,11 @@ import {
 } from '../api/client';
 import { ShuttleTrip, MyBooking } from '../types';
 import { SharedRouteMap, MapCoordinate, SharedMapMarker } from '../components/SharedRouteMap';
+import {
+  startReliableGpsWatch,
+  reverseGeocodeName,
+  haversineMeters,
+} from '../utils/geolocation';
 
 interface LiveTrackingProps {
   tripId?: number;
@@ -31,19 +36,22 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
   const [availableTrips, setAvailableTrips] = useState<ShuttleTrip[]>([]);
   const [rideStatus, setRideStatus] = useState<string>('scheduled');
   const [followRider, setFollowRider] = useState<boolean>(true);
+  const [recenterCount, setRecenterCount] = useState<number>(0);
 
-  // Passenger local geolocation state (strictly for showing passenger's own "You" marker)
-  const [geoPermission, setGeoPermission] = useState<
-    'prompt' | 'granted' | 'denied' | 'unsupported'
-  >('prompt');
+  // Passenger's own real device GPS location ("You" marker)
+  const [geoPermission, setGeoPermission] = useState<'acquiring' | 'granted' | 'denied'>('acquiring');
   const [userLocation, setUserLocation] = useState<
     (MapCoordinate & { accuracy?: number }) | null
   >(null);
+  const [retryUserGpsKey, setRetryUserGpsKey] = useState<number>(0);
 
-  // Rider / Driver live vehicle location received over Safety WebSocket
+  // Rider / Driver real GPS location received over Safety WebSocket
   const [vehicleLocation, setVehicleLocation] = useState<
-    (MapCoordinate & { heading?: number; updatedAt?: string }) | null
+    (MapCoordinate & { heading?: number; accuracy?: number; updatedAt?: string }) | null
   >(null);
+  const [riderStreetName, setRiderStreetName] = useState<string>('');
+  const [etaFromRiderMin, setEtaFromRiderMin] = useState<number | null>(null);
+  const [distFromRiderKm, setDistFromRiderKm] = useState<number | null>(null);
   const [smoothCorridor, setSmoothCorridor] = useState<MapCoordinate[]>([]);
 
   // Telematics & WebSocket state
@@ -66,90 +74,30 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
   const [sosErrorMsg, setSosErrorMsg] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
-  const geoWatchIdRef = useRef<number | null>(null);
   const keepaliveTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const lastGeocodedRiderRef = useRef<MapCoordinate | null>(null);
+  const lastRoutedRiderRef = useRef<MapCoordinate | null>(null);
 
-  const startWatchingPosition = useCallback(() => {
-    if (!('geolocation' in navigator)) return;
-    if (geoWatchIdRef.current !== null) return;
-
-    geoWatchIdRef.current = navigator.geolocation.watchPosition(
-      (position) => {
-        const { latitude, longitude, accuracy } = position.coords;
-        setUserLocation({
-          lat: latitude,
-          lng: longitude,
-          accuracy: Math.round(accuracy),
-        });
-      },
-      (error) => {
-        if (error.code === error.PERMISSION_DENIED) {
-          setGeoPermission('denied');
-        }
-      },
-      {
-        enableHighAccuracy: false,
-        maximumAge: 5000,
-        timeout: 12000,
-      }
-    );
-  }, []);
-
-  const stopWatchingPosition = () => {
-    if (geoWatchIdRef.current !== null) {
-      navigator.geolocation.clearWatch(geoWatchIdRef.current);
-      geoWatchIdRef.current = null;
-    }
-  };
-
+  // Watch passenger's own real GPS for the "You" marker
   useEffect(() => {
-    if (!('geolocation' in navigator)) {
-      setGeoPermission('unsupported');
-      return;
-    }
-    if (navigator.permissions && navigator.permissions.query) {
-      navigator.permissions
-        .query({ name: 'geolocation' as PermissionName })
-        .then((permissionStatus) => {
-          if (permissionStatus.state === 'granted') {
-            setGeoPermission('granted');
-            startWatchingPosition();
-          } else if (permissionStatus.state === 'denied') {
-            setGeoPermission('denied');
-          } else {
-            setGeoPermission('prompt');
-          }
-        })
-        .catch(() => setGeoPermission('prompt'));
-    }
-    return () => stopWatchingPosition();
-  }, [startWatchingPosition]);
-
-  const requestLocationPermission = () => {
-    if (!('geolocation' in navigator)) {
-      setGeoPermission('unsupported');
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
+    const stop = startReliableGpsWatch(
+      (fix) => {
         setGeoPermission('granted');
         setUserLocation({
-          lat: position.coords.latitude,
-          lng: position.coords.longitude,
-          accuracy: Math.round(position.coords.accuracy),
+          lat: fix.lat,
+          lng: fix.lng,
+          accuracy: fix.accuracyM,
         });
-        startWatchingPosition();
       },
-      (error) => {
-        if (error.code === error.PERMISSION_DENIED) {
+      (err) => {
+        if (err.denied) {
           setGeoPermission('denied');
         }
-      },
-      { enableHighAccuracy: false, timeout: 10000 }
+      }
     );
-  };
+    return () => stop();
+  }, [retryUserGpsKey]);
 
-  // Load details & corridor for a specific tripId (Carpool OR Shuttle)
   const loadSingleTripContext = useCallback(async (targetId: number) => {
     const [cp, sh, corridor, latestSnap] = await Promise.all([
       routingApi.getCarpoolTrip(targetId).catch(() => null),
@@ -179,15 +127,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
         const validStops = sh.stops
           .filter((s: any) => Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lng)))
           .map((s: any) => ({ lat: Number(s.lat), lng: Number(s.lng) }));
-        const computed = await routingApi
-          .computeRoute({
-            origin: validStops[0],
-            destination: validStops[validStops.length - 1],
-            waypoints: validStops.slice(1, -1),
-            algorithm: 'astar',
-          })
-          .catch(() => null);
-        setSmoothCorridor(computed?.path?.length ? computed.path : validStops);
+        setSmoothCorridor(validStops);
       } else {
         setSmoothCorridor([]);
       }
@@ -205,6 +145,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
         lat: Number(latestSnap.lastLocation.lat),
         lng: Number(latestSnap.lastLocation.lng),
         heading: Number(latestSnap.lastLocation.heading || 0),
+        accuracy: Number(latestSnap.lastLocation.accuracy || 15),
         updatedAt: latestSnap.lastLocation.recordedAt,
       });
       setTelemetry((prev) => ({
@@ -214,7 +155,6 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
     }
   }, []);
 
-  // Load User Bookings, Matched Carpool Rides, and Shuttle Trips on mount
   useEffect(() => {
     let isMounted = true;
 
@@ -231,7 +171,6 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
       setMyCarpoolMatches(ridesData.myMatches || []);
       setAvailableTrips(trips);
 
-      // Priority: explicit propTripId > live in_progress carpool match > confirmed carpool match > active shuttle booking > live published offer > first shuttle
       let targetTripId = propTripId;
 
       if (!targetTripId && ridesData.myMatches?.length > 0) {
@@ -270,43 +209,73 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
     };
   }, [propTripId, loadSingleTripContext]);
 
-  // Periodic status refresh so if rider starts the ride while passenger has LiveTracking open, status & latest GPS sync automatically
+  // Reverse-geocode rider's real GPS location & compute live road route from rider to destination
+  const activeStops = useMemo(
+    () =>
+      (carpoolDetails?.stops || tripDetails?.stops || []).filter(
+        (s: any) => Number.isFinite(Number(s?.lat)) && Number.isFinite(Number(s?.lng))
+      ),
+    [carpoolDetails?.stops, tripDetails?.stops]
+  );
+
   useEffect(() => {
-    if (!activeTripId) return;
-    const poll = setInterval(async () => {
-      const snap = await safetyApi.getLatestTelemetry(activeTripId);
-      if (snap?.status) {
-        setRideStatus(snap.status);
-      }
-      if (
-        snap?.lastLocation &&
-        Number.isFinite(Number(snap.lastLocation.lat)) &&
-        Number.isFinite(Number(snap.lastLocation.lng))
-      ) {
-        setVehicleLocation((prev) =>
-          prev
-            ? prev
-            : {
-                lat: Number(snap.lastLocation!.lat),
-                lng: Number(snap.lastLocation!.lng),
-                heading: Number(snap.lastLocation!.heading || 0),
-                updatedAt: snap.lastLocation!.recordedAt,
-              }
-        );
-      }
-    }, 5000);
-    return () => clearInterval(poll);
-  }, [activeTripId]);
+    if (!vehicleLocation) {
+      setRiderStreetName('');
+      return;
+    }
+    if (
+      !lastGeocodedRiderRef.current ||
+      haversineMeters(lastGeocodedRiderRef.current, vehicleLocation) >= 50
+    ) {
+      lastGeocodedRiderRef.current = { lat: vehicleLocation.lat, lng: vehicleLocation.lng };
+      reverseGeocodeName(vehicleLocation.lat, vehicleLocation.lng).then((name) => {
+        setRiderStreetName(name);
+      });
+    }
+
+    if (
+      activeStops.length >= 1 &&
+      (!lastRoutedRiderRef.current ||
+        haversineMeters(lastRoutedRiderRef.current, vehicleLocation) >= 75)
+    ) {
+      lastRoutedRiderRef.current = { lat: vehicleLocation.lat, lng: vehicleLocation.lng };
+      const finalStop = activeStops[activeStops.length - 1];
+      routingApi
+        .computeRoute({
+          origin: { lat: vehicleLocation.lat, lng: vehicleLocation.lng },
+          destination: { lat: Number(finalStop.lat), lng: Number(finalStop.lng) },
+          algorithm: 'astar',
+          mode: 'time',
+        })
+        .then((res) => {
+          if (res.path?.length >= 2) {
+            setSmoothCorridor(res.path);
+          }
+          if (typeof res.distanceM === 'number') {
+            setDistFromRiderKm(Number((res.distanceM / 1000).toFixed(1)));
+          }
+          if (typeof res.etaSeconds === 'number') {
+            setEtaFromRiderMin(Math.max(1, Math.round(res.etaSeconds / 60)));
+          }
+        })
+        .catch(() => {});
+    }
+  }, [vehicleLocation?.lat, vehicleLocation?.lng, activeStops]);
 
   const handleSelectTrip = async (newTripId: number) => {
     if (!newTripId || newTripId === activeTripId) return;
     setVehicleLocation(null);
+    setRiderStreetName('');
+    setDistFromRiderKm(null);
+    setEtaFromRiderMin(null);
+    lastGeocodedRiderRef.current = null;
+    lastRoutedRiderRef.current = null;
     setTelemetry({ speedKmh: 0, distanceMeters: 0, isDeviated: false, anomalyMessage: null });
     setActiveTripId(newTripId);
     await loadSingleTripContext(newTripId);
   };
 
-  // Connect to Module 4 Safety WebSocket server with short-lived WS ticket
+  // Connect to Safety WebSocket room
   useEffect(() => {
     if (!activeTripId) {
       setWsConnected(false);
@@ -322,9 +291,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
 
       const token = getAccessToken();
       const wsUrl = getSafetyWsUrl(ticket);
-      if (!ticket && !token) {
-        return;
-      }
+      if (!ticket && !token) return;
 
       ws = new WebSocket(wsUrl, !ticket && token ? [`bearer.${token}`] : undefined);
       wsRef.current = ws;
@@ -332,13 +299,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
       ws.onopen = () => {
         if (!ws) return;
         setWsConnected(true);
-        ws.send(
-          JSON.stringify({
-            v: 1,
-            type: 'join',
-            tripId: activeTripId,
-          })
-        );
+        ws.send(JSON.stringify({ v: 1, type: 'join', tripId: activeTripId }));
 
         keepaliveTimerRef.current = setInterval(() => {
           if (ws && ws.readyState === WebSocket.OPEN) {
@@ -373,6 +334,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
                 lat: Number(driverWithLoc.lastLocation.lat),
                 lng: Number(driverWithLoc.lastLocation.lng),
                 heading: Number(driverWithLoc.lastLocation.heading || 0),
+                accuracy: Number(driverWithLoc.lastLocation.accuracy || 15),
                 updatedAt: driverWithLoc.lastLocation.recordedAt,
               });
               setTelemetry((prev) => ({
@@ -382,10 +344,8 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
             }
           }
 
-          if (msg.type === 'trip_status') {
-            if (msg.status) {
-              setRideStatus(msg.status);
-            }
+          if (msg.type === 'trip_status' && msg.status) {
+            setRideStatus(msg.status);
           }
 
           if (msg.type === 'location') {
@@ -397,6 +357,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
               lat: Number(msg.lat),
               lng: Number(msg.lng),
               heading: Number(msg.heading || 0),
+              accuracy: Number(msg.accuracy || 15),
               updatedAt: msg.recordedAt || new Date().toISOString(),
             });
             setRideStatus((prev) => (prev === 'completed' ? prev : 'in_progress'));
@@ -421,17 +382,12 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
             setSosStatus('active');
           }
         } catch {
-          // Payload parsing error
+          // ignore malformed messages
         }
       };
 
-      ws.onclose = () => {
-        setWsConnected(false);
-      };
-
-      ws.onerror = () => {
-        setWsConnected(false);
-      };
+      ws.onclose = () => setWsConnected(false);
+      ws.onerror = () => setWsConnected(false);
     }
 
     connectSocket().catch(() => setWsConnected(false));
@@ -448,8 +404,8 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
     setSosStatus('sending');
     setSosErrorMsg(null);
     try {
-      const lat = vehicleLocation?.lat ?? userLocation?.lat;
-      const lng = vehicleLocation?.lng ?? userLocation?.lng;
+      const lat = userLocation?.lat ?? vehicleLocation?.lat;
+      const lng = userLocation?.lng ?? vehicleLocation?.lng;
       await safetyApi.triggerSos({
         ...(activeTripId ? { tripId: activeTripId } : {}),
         ...(lat !== undefined && lng !== undefined ? { lat, lng } : {}),
@@ -462,21 +418,15 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
     }
   };
 
-  const activeStops = carpoolDetails?.stops || tripDetails?.stops || [];
   const isCarpool = Boolean(carpoolDetails);
-  const isRideLive = rideStatus === 'in_progress' || Boolean(vehicleLocation);
 
   const routePolyline: MapCoordinate[] = useMemo(() => {
-    if (smoothCorridor.length >= 2) {
-      return smoothCorridor;
-    }
+    if (smoothCorridor.length >= 2) return smoothCorridor;
     if (activeStops.length >= 2) {
-      return activeStops
-        .filter((s: any) => Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lng)))
-        .map((s: any) => ({
-          lat: Number(s.lat),
-          lng: Number(s.lng),
-        }));
+      return activeStops.map((s: any) => ({
+        lat: Number(s.lat),
+        lng: Number(s.lng),
+      }));
     }
     return [];
   }, [smoothCorridor, activeStops]);
@@ -484,51 +434,32 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
   const mapMarkers: SharedMapMarker[] = useMemo(() => {
     const baseMarkers: SharedMapMarker[] =
       activeStops.length > 0
-        ? activeStops
-            .filter((s: any) => Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lng)))
-            .map((s: any, idx: number) => ({
-              lat: Number(s.lat),
-              lng: Number(s.lng),
-              label: String(idx + 1),
-              title: s.name || s.stopName || `Stop ${idx + 1}`,
-              color:
-                idx === 0
-                  ? '#0d631b'
-                  : idx === activeStops.length - 1
-                    ? '#ba1a1a'
-                    : '#005db7',
-            }))
-        : smoothCorridor.length >= 2
-          ? [
-              {
-                lat: smoothCorridor[0].lat,
-                lng: smoothCorridor[0].lng,
-                label: 'A',
-                title: 'Origin',
-                color: '#0d631b',
-              },
-              {
-                lat: smoothCorridor[smoothCorridor.length - 1].lat,
-                lng: smoothCorridor[smoothCorridor.length - 1].lng,
-                label: 'B',
-                title: 'Destination',
-                color: '#ba1a1a',
-              },
-            ]
-          : [];
+        ? activeStops.map((s: any, idx: number) => ({
+            lat: Number(s.lat),
+            lng: Number(s.lng),
+            label: idx === 0 ? 'A' : idx === activeStops.length - 1 ? 'B' : String(idx),
+            title: s.name || s.stopName || `Stop ${idx + 1}`,
+            color:
+              idx === 0
+                ? '#0d631b'
+                : idx === activeStops.length - 1
+                  ? '#ba1a1a'
+                  : '#005db7',
+          }))
+        : [];
 
     if (userLocation) {
       baseMarkers.push({
         lat: userLocation.lat,
         lng: userLocation.lng,
         label: 'You',
-        title: 'Your Device Location',
-        color: '#0284c7',
+        title: `Your GPS (${userLocation.lat.toFixed(4)}, ${userLocation.lng.toFixed(4)})`,
+        color: '#4f46e5',
       });
     }
 
     return baseMarkers;
-  }, [activeStops, smoothCorridor, userLocation]);
+  }, [activeStops, userLocation]);
 
   const activeBooking = activeTripId ? myBookings.find((b) => b.tripId === activeTripId) : undefined;
   const activeCarpoolMatch = activeTripId
@@ -541,7 +472,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
     activeBooking?.routeName ||
     (activeCarpoolMatch
       ? `Carpool · ${activeCarpoolMatch.originName} → ${activeCarpoolMatch.destinationName}`
-      : 'Active Transit Stream');
+      : 'Live Location Tracking');
 
   const driverDisplayName =
     carpoolDetails?.driverName ||
@@ -570,15 +501,14 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
 
   return (
     <div className="relative w-full h-[calc(100vh-64px)] overflow-hidden font-sans bg-surface flex flex-col">
-      {/* Top Telematics & Status Bar */}
+      {/* Top Telematics & Real GPS Status Bar */}
       <div className="absolute top-2 left-4 right-4 z-20 max-w-lg mx-auto flex flex-col gap-2">
-        {/* Stream & Trip Status Card */}
         <div className="bg-surface/95 backdrop-blur-md p-3 rounded-2xl shadow-md border border-outline-variant/30 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <div
               className={`w-3 h-3 rounded-full shrink-0 ${
-                isRideLive && wsConnected
-                  ? 'bg-emerald-600 animate-pulse'
+                vehicleLocation
+                  ? 'bg-sky-600'
                   : wsConnected
                     ? 'bg-primary'
                     : 'bg-surface-variant border border-outline'
@@ -586,40 +516,41 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
             />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-xs font-bold text-on-surface truncate max-w-[200px]">
-                  {displayRouteTitle}
+                <span className="text-xs font-bold text-on-surface truncate max-w-[195px]">
+                  {riderStreetName || displayRouteTitle}
                 </span>
                 <span
-                  className={`text-[10px] px-2 py-0.5 rounded-full font-extrabold uppercase ${
+                  className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase ${
                     rideStatus === 'in_progress'
-                      ? 'bg-emerald-600 text-white'
+                      ? 'bg-emerald-700 text-white'
                       : rideStatus === 'completed'
                         ? 'bg-slate-200 text-slate-700'
                         : 'bg-surface-container-high text-on-surface-variant'
                   }`}
                 >
-                  {rideStatus === 'in_progress'
-                    ? 'Rider Live'
-                    : rideStatus.replace('_', ' ')}
+                  {rideStatus === 'in_progress' ? 'Rider Live' : rideStatus.replace('_', ' ')}
                 </span>
               </div>
               {sosErrorMsg && (
                 <div className="text-[10px] text-red-600 font-semibold">{sosErrorMsg}</div>
               )}
               <div className="text-[10px] text-on-surface-variant flex items-center gap-1.5 truncate">
-                <span>
-                  {vehicleLocation
-                    ? `Receiving ${driverDisplayName}'s live GPS`
-                    : wsConnected
-                      ? 'Connected · Waiting for rider to start ride'
-                      : 'Connecting to live stream...'}
-                </span>
-                {participantsCount > 0 && <span>· {participantsCount} online</span>}
+                {vehicleLocation ? (
+                  <span className="font-mono">
+                    {driverDisplayName.split(' ')[0]}: {vehicleLocation.lat.toFixed(5)},{' '}
+                    {vehicleLocation.lng.toFixed(5)} (±{Math.round(vehicleLocation.accuracy || 15)}m)
+                  </span>
+                ) : (
+                  <span>
+                    {wsConnected
+                      ? 'Connected · Waiting for rider device GPS'
+                      : 'Connecting to live GPS stream...'}
+                  </span>
+                )}
               </div>
             </div>
           </div>
 
-          {/* Active Trip Selector Dropdown (Carpools + Shuttles) */}
           {totalTripChoices > 1 && (
             <select
               value={activeTripId ?? ''}
@@ -657,25 +588,19 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
           )}
         </div>
 
-        {/* Optional Passenger "You" Pin Geolocation Card */}
-        {geoPermission === 'prompt' && !vehicleLocation && (
-          <div className="bg-surface/95 backdrop-blur-md p-2.5 rounded-2xl shadow-sm border border-primary/30 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="material-symbols-outlined text-[18px] text-primary">my_location</span>
-              <span className="text-[11px] font-semibold text-on-surface">
-                Show your pickup position on the map
-              </span>
-            </div>
+        {geoPermission === 'denied' && (
+          <div className="bg-amber-50 p-2.5 rounded-xl border border-amber-300 flex items-center justify-between gap-2 text-xs text-amber-950">
+            <span>Allow browser Location access to also display your own GPS marker.</span>
             <button
-              onClick={requestLocationPermission}
-              className="px-2.5 py-1 rounded-xl bg-primary text-on-primary text-[11px] font-bold cursor-pointer whitespace-nowrap"
+              type="button"
+              onClick={() => setRetryUserGpsKey((k) => k + 1)}
+              className="px-2.5 py-1 rounded-lg bg-amber-700 text-white font-bold text-[11px] cursor-pointer shrink-0"
             >
-              Show Me
+              Retry
             </button>
           </div>
         )}
 
-        {/* Deviation Warning Alert if Corridor Deviation Detected */}
         {telemetry.isDeviated && (
           <div className="p-3 rounded-2xl bg-error-container text-on-error-container text-xs flex items-center justify-between shadow-md border border-error/30">
             <div className="flex items-center gap-2">
@@ -696,7 +621,6 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
           </div>
         )}
 
-        {/* Active Emergency SOS Alert Banner */}
         {sosStatus === 'active' && (
           <div className="p-3 rounded-2xl bg-error text-on-error text-xs flex items-center justify-between shadow-lg">
             <div className="flex items-center gap-2">
@@ -714,49 +638,38 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
           routePolyline={routePolyline}
           markers={mapMarkers}
           liveLocation={vehicleLocation}
-          liveLabel={vehicleLocation ? `${driverDisplayName.split(' ')[0]} · Live` : undefined}
+          liveLabel={
+            vehicleLocation
+              ? `${driverDisplayName.split(' ')[0]} (±${Math.round(vehicleLocation.accuracy || 15)}m)`
+              : undefined
+          }
           followLiveLocation={followRider}
+          recenterTrigger={recenterCount}
           heightClass="h-full"
           roundedClass="rounded-none"
         />
 
-        {/* Live Rider GPS Coordinates Pill & Auto-Follow Toggle */}
-        <div className="absolute bottom-48 left-4 right-4 z-20 max-w-lg mx-auto flex items-center justify-between pointer-events-none">
-          {vehicleLocation ? (
-            <div className="bg-emerald-950/90 text-white backdrop-blur-md px-3 py-1.5 rounded-xl shadow-md border border-emerald-500/40 flex items-center gap-2 text-[11px] pointer-events-auto">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-              <span className="font-semibold">
-                {driverDisplayName.split(' ')[0]}: {vehicleLocation.lat.toFixed(4)},{' '}
-                {vehicleLocation.lng.toFixed(4)}
-              </span>
-            </div>
-          ) : (
-            <div className="bg-surface/90 backdrop-blur-md px-3 py-1.5 rounded-xl shadow-sm border border-outline-variant/30 text-[11px] text-on-surface-variant pointer-events-auto">
-              Rider location appears automatically when ride starts
-            </div>
-          )}
-
-          {vehicleLocation && (
+        {/* Map Recenter Controls */}
+        {vehicleLocation && (
+          <div className="absolute bottom-48 right-4 z-20 flex gap-2">
             <button
               type="button"
-              onClick={() => setFollowRider((v) => !v)}
-              className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold shadow-md border cursor-pointer pointer-events-auto flex items-center gap-1 ${
-                followRider
-                  ? 'bg-primary text-on-primary border-primary'
-                  : 'bg-surface/95 text-on-surface border-outline-variant/40'
-              }`}
+              onClick={() => {
+                setFollowRider(true);
+                setRecenterCount((c) => c + 1);
+              }}
+              className="px-3 py-1.5 rounded-xl bg-white text-slate-900 border border-slate-200 shadow-md text-xs font-bold cursor-pointer flex items-center gap-1"
             >
-              <span className="material-symbols-outlined text-[14px]">my_location</span>
-              <span>{followRider ? 'Following' : 'Follow'}</span>
+              <span className="material-symbols-outlined text-[15px] text-sky-700">my_location</span>
+              <span>Center on Rider</span>
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Floating Bottom Telematics Sheet */}
       <div className="absolute bottom-4 left-4 right-4 z-20 max-w-lg mx-auto">
         <div className="bg-surface/95 backdrop-blur-md p-4 rounded-2xl shadow-xl border border-outline-variant/30 flex flex-col gap-3">
-          {/* Header Row: Driver & Vehicle Info */}
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 flex-wrap">
@@ -777,12 +690,10 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
             </div>
 
             <div className="flex items-center gap-1 bg-surface-container-high px-2.5 py-1 rounded-xl text-xs font-semibold text-on-surface shrink-0">
-              <span className="material-symbols-outlined text-[15px] text-primary">
-                {rideStatus === 'in_progress' ? 'sensors' : 'schedule'}
-              </span>
+              <span className="material-symbols-outlined text-[15px] text-primary">schedule</span>
               <span>
-                {rideStatus === 'in_progress'
-                  ? 'En Route'
+                {etaFromRiderMin !== null
+                  ? `ETA ${etaFromRiderMin} min`
                   : carpoolDetails?.timeWindowStart ||
                     (tripDetails?.departAt
                       ? new Date(tripDetails.departAt).toLocaleTimeString([], {
@@ -794,27 +705,33 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
             </div>
           </div>
 
-          {/* Telematics Metrics Grid */}
           <div className="grid grid-cols-3 gap-2 py-2 border-y border-outline-variant/20 text-center">
             <div>
               <span className="text-[10px] text-outline uppercase font-semibold">Rider Speed</span>
-              <div className="text-sm font-bold text-on-surface">{telemetry.speedKmh} km/h</div>
-            </div>
-            <div>
-              <span className="text-[10px] text-outline uppercase font-semibold">Corridor Dist</span>
-              <div className="text-sm font-bold text-on-surface">
-                {telemetry.distanceMeters > 0 ? `${telemetry.distanceMeters} m` : 'On Corridor'}
+              <div className="text-sm font-bold text-on-surface font-mono">
+                {telemetry.speedKmh} km/h
               </div>
             </div>
             <div>
-              <span className="text-[10px] text-outline uppercase font-semibold">Route Path</span>
+              <span className="text-[10px] text-outline uppercase font-semibold">Remaining</span>
+              <div className="text-sm font-bold text-on-surface">
+                {distFromRiderKm !== null
+                  ? `${distFromRiderKm} km`
+                  : telemetry.distanceMeters > 0
+                    ? `${telemetry.distanceMeters} m`
+                    : '--'}
+              </div>
+            </div>
+            <div>
+              <span className="text-[10px] text-outline uppercase font-semibold">GPS Status</span>
               <div className="text-sm font-bold text-primary">
-                {activeStops.length > 0 ? `${activeStops.length} Stops` : `${routePolyline.length} Pts`}
+                {vehicleLocation
+                  ? `±${Math.round(vehicleLocation.accuracy || 15)}m`
+                  : `${participantsCount} in room`}
               </div>
             </div>
           </div>
 
-          {/* Action Buttons: Emergency SOS & Driver Info */}
           <div className="flex gap-2">
             <button
               onClick={handleTriggerSos}
@@ -837,7 +754,6 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
               <button
                 onClick={onNavigateToBooking}
                 className="px-3 py-2.5 rounded-xl bg-primary/10 text-primary font-bold text-xs flex items-center justify-center gap-1 hover:bg-primary/20 transition-colors cursor-pointer"
-                title="Book a seat on this route"
               >
                 <span className="material-symbols-outlined text-[16px]">add_circle</span>
                 <span>Book</span>
@@ -847,7 +763,6 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
         </div>
       </div>
 
-      {/* Driver / Carpool Information Modal */}
       {showDriverModal && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-surface rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-outline-variant/30 flex flex-col gap-4">
@@ -855,7 +770,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
               <div className="flex items-center gap-2">
                 <span className="material-symbols-outlined text-primary text-[22px]">badge</span>
                 <h4 className="font-bold text-base text-on-surface">
-                  {isCarpool ? 'Carpool Host & Route Details' : 'Driver & Shuttle Details'}
+                  {isCarpool ? 'Carpool Host & Live GPS' : 'Driver & Shuttle Details'}
                 </h4>
               </div>
               <button
@@ -877,17 +792,16 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
                 <span className="text-on-surface-variant">Vehicle</span>
                 <span className="font-bold text-on-surface">{vehicleDisplay}</span>
               </div>
+              {riderStreetName && (
+                <div className="flex justify-between items-center py-1 gap-3">
+                  <span className="text-on-surface-variant shrink-0">Current Street</span>
+                  <span className="font-bold text-on-surface truncate">{riderStreetName}</span>
+                </div>
+              )}
               <div className="flex justify-between items-center py-1">
                 <span className="text-on-surface-variant">Ride Status</span>
                 <span className="font-bold text-primary uppercase">
                   {rideStatus.replace('_', ' ')}
-                </span>
-              </div>
-              <div className="flex justify-between items-center py-1">
-                <span className="text-on-surface-variant">Safety Telematics Shield</span>
-                <span className="font-bold text-primary flex items-center gap-1">
-                  <span className="material-symbols-outlined text-[14px]">verified</span>
-                  <span>{wsConnected ? 'Live Stream Connected' : 'Standby'}</span>
                 </span>
               </div>
             </div>

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { bookingApi, routingApi, safetyApi } from '../api/client';
 import { ShuttleTrip, WaitlistEntry } from '../types';
 import { SharedRouteMap, MapCoordinate, SharedMapMarker } from '../components/SharedRouteMap';
+import { acquireCurrentGpsPosition, haversineMeters } from '../utils/geolocation';
 
 interface BookRideProps {
   onSelectTrip: (tripId: number, partySize: number) => void;
@@ -44,6 +45,7 @@ export const BookRide: React.FC<BookRideProps> = ({
   const [joiningWaitlistTripId, setJoiningWaitlistTripId] = useState<number | null>(null);
   const [waitlistSuccess, setWaitlistSuccess] = useState<WaitlistEntry | null>(null);
   const [locatingStop, setLocatingStop] = useState(false);
+  const [myRealGps, setMyRealGps] = useState<{ lat: number; lng: number; accuracy: number } | null>(null);
 
   const selectedTrip: ShuttleTrip | null = trips[selectedTripIndex] || trips[0] || null;
 
@@ -96,6 +98,9 @@ export const BookRide: React.FC<BookRideProps> = ({
 
   useEffect(() => {
     fetchTrips();
+    acquireCurrentGpsPosition(8000)
+      .then((fix) => setMyRealGps({ lat: fix.lat, lng: fix.lng, accuracy: fix.accuracyM }))
+      .catch(() => {});
   }, []);
 
   // Load real OSM road-network path for the currently selected shuttle trip
@@ -198,22 +203,17 @@ export const BookRide: React.FC<BookRideProps> = ({
     });
   };
 
-  const handleSnapNearestStop = () => {
-    if (!('geolocation' in navigator) || allKnownStops.length === 0) {
+  const handleSnapNearestStop = async () => {
+    try {
+      setLocatingStop(true);
+      setSearchError(null);
+      const fix = await acquireCurrentGpsPosition(10000);
+      setMyRealGps({ lat: fix.lat, lng: fix.lng, accuracy: fix.accuracyM });
       if (allKnownStops.length > 0) {
-        setPickup(allKnownStops[0].name);
-      }
-      return;
-    }
-    setLocatingStop(true);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setLocatingStop(false);
-        const { latitude, longitude } = pos.coords;
         let nearest = allKnownStops[0];
         let minDist = Infinity;
         for (const s of allKnownStops) {
-          const d = Math.hypot(s.lat - latitude, s.lng - longitude);
+          const d = haversineMeters(fix, s);
           if (d < minDist) {
             minDist = d;
             nearest = s;
@@ -222,12 +222,12 @@ export const BookRide: React.FC<BookRideProps> = ({
         if (nearest) {
           setPickup(nearest.name);
         }
-      },
-      () => {
-        setLocatingStop(false);
-      },
-      { enableHighAccuracy: false, timeout: 6000 }
-    );
+      }
+    } catch (err: any) {
+      setSearchError(err?.message || 'Unable to acquire real GPS location.');
+    } finally {
+      setLocatingStop(false);
+    }
   };
 
   const handleJoinWaitlist = async (tripId: number) => {
@@ -275,6 +275,8 @@ export const BookRide: React.FC<BookRideProps> = ({
         <SharedRouteMap
           routePolyline={activeRoutePath}
           markers={mapMarkers}
+          liveLocation={myRealGps}
+          liveLabel={myRealGps ? `Your GPS (±${myRealGps.accuracy}m)` : undefined}
           fitBoundsPadding={mapPadding}
           heightClass="h-full"
           roundedClass="rounded-none"

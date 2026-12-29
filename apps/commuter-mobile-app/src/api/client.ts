@@ -7,6 +7,10 @@ function resolveApiBase(): string {
   if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
     return 'http://10.0.2.2:18080';
   }
+  if (typeof window !== 'undefined' && window.location.hostname) {
+    const proto = window.location.protocol === 'https:' ? 'https:' : 'http:';
+    return `${proto}//${window.location.hostname}:18080`;
+  }
   return 'http://localhost:18080';
 }
 

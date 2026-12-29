@@ -23,9 +23,10 @@ export interface SharedHeatPoint {
 export interface SharedRouteMapProps {
   routePolyline?: MapCoordinate[];
   markers?: SharedMapMarker[];
-  liveLocation?: (MapCoordinate & { heading?: number }) | null;
+  liveLocation?: (MapCoordinate & { heading?: number; accuracy?: number }) | null;
   liveLabel?: string;
   followLiveLocation?: boolean;
+  recenterTrigger?: number;
   onMapClick?: (coord: MapCoordinate) => void;
   fitBoundsPadding?: {
     topLeft?: [number, number];
@@ -48,8 +49,6 @@ function escapeHtml(raw: string): string {
 
 /**
  * Shared Reusable Map Component (Module 1 — Step 4.2 / Contract C10)
- * Consumed by Module 1 (Ride Matching), Module 2 (Find Shuttle Route Preview),
- * Module 4 (Live Tracking & Driver HUD), and Module 5 (Corridor Heatmaps).
  */
 export const SharedRouteMap: React.FC<SharedRouteMapProps> = ({
   routePolyline = [],
@@ -57,6 +56,7 @@ export const SharedRouteMap: React.FC<SharedRouteMapProps> = ({
   liveLocation = null,
   liveLabel,
   followLiveLocation = false,
+  recenterTrigger = 0,
   onMapClick,
   fitBoundsPadding,
   heatLayer = [],
@@ -68,7 +68,9 @@ export const SharedRouteMap: React.FC<SharedRouteMapProps> = ({
   const mapRef = useRef<L.Map | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
   const liveMarkerRef = useRef<L.Marker | null>(null);
+  const accuracyCircleRef = useRef<L.Circle | null>(null);
   const hasCenteredLiveRef = useRef<boolean>(false);
+  const lastFittedSigRef = useRef<string>('');
   const onMapClickRef = useRef<((coord: MapCoordinate) => void) | undefined>(onMapClick);
   onMapClickRef.current = onMapClick;
 
@@ -119,6 +121,7 @@ export const SharedRouteMap: React.FC<SharedRouteMapProps> = ({
       mapRef.current = null;
       layerGroupRef.current = null;
       liveMarkerRef.current = null;
+      accuracyCircleRef.current = null;
     };
   }, [style]);
 
@@ -133,7 +136,6 @@ export const SharedRouteMap: React.FC<SharedRouteMapProps> = ({
 
     if (routePolyline.length >= 2) {
       const latLngs = routePolyline.map((p) => [p.lat, p.lng] as [number, number]);
-      // Subtle white halo under the primary route line for crisp road contrast
       L.polyline(latLngs, { color: '#ffffff', weight: 8, opacity: 0.85 }).addTo(group);
       L.polyline(latLngs, { color: '#0d631b', weight: 5, opacity: 0.95 }).addTo(group);
       boundsPoints.push(...latLngs);
@@ -174,21 +176,29 @@ export const SharedRouteMap: React.FC<SharedRouteMapProps> = ({
       boundsPoints.push([pt.lat, pt.lng]);
     });
 
+    // Only refit route bounds when the route geometry endpoints meaningfully change,
+    // never yanking the camera away while user pans or follows live GPS!
     if (boundsPoints.length > 0) {
-      map.invalidateSize();
-      if (fitBoundsPadding?.topLeft || fitBoundsPadding?.bottomRight) {
-        map.fitBounds(L.latLngBounds(boundsPoints), {
-          paddingTopLeft: fitBoundsPadding.topLeft || [30, 30],
-          paddingBottomRight: fitBoundsPadding.bottomRight || [30, 30],
-          maxZoom: 15,
-        });
-      } else {
-        map.fitBounds(L.latLngBounds(boundsPoints), { padding: [30, 30], maxZoom: 15 });
+      const first = boundsPoints[0];
+      const last = boundsPoints[boundsPoints.length - 1];
+      const sig = `${boundsPoints.length}:${first[0].toFixed(3)},${first[1].toFixed(3)}->${last[0].toFixed(3)},${last[1].toFixed(3)}`;
+      if (sig !== lastFittedSigRef.current) {
+        lastFittedSigRef.current = sig;
+        map.invalidateSize();
+        if (fitBoundsPadding?.topLeft || fitBoundsPadding?.bottomRight) {
+          map.fitBounds(L.latLngBounds(boundsPoints), {
+            paddingTopLeft: fitBoundsPadding.topLeft || [30, 30],
+            paddingBottomRight: fitBoundsPadding.bottomRight || [30, 30],
+            maxZoom: 15,
+          });
+        } else {
+          map.fitBounds(L.latLngBounds(boundsPoints), { padding: [32, 32], maxZoom: 15 });
+        }
       }
     }
   }, [routePolyline, markers, heatLayer, fitBoundsPadding]);
 
-  // Render live-location marker feed (Module 4 integration hook)
+  // Render real device / vehicle GPS location dot + authentic GPS accuracy circle
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -198,17 +208,41 @@ export const SharedRouteMap: React.FC<SharedRouteMapProps> = ({
         map.removeLayer(liveMarkerRef.current);
         liveMarkerRef.current = null;
       }
+      if (accuracyCircleRef.current) {
+        map.removeLayer(accuracyCircleRef.current);
+        accuracyCircleRef.current = null;
+      }
       hasCenteredLiveRef.current = false;
       return;
     }
 
+    const radiusM =
+      typeof liveLocation.accuracy === 'number' && Number.isFinite(liveLocation.accuracy)
+        ? Math.min(500, Math.max(8, liveLocation.accuracy))
+        : 20;
+
+    if (!accuracyCircleRef.current) {
+      accuracyCircleRef.current = L.circle([liveLocation.lat, liveLocation.lng], {
+        radius: radiusM,
+        color: '#0284c7',
+        weight: 1.5,
+        opacity: 0.55,
+        fillColor: '#38bdf8',
+        fillOpacity: 0.14,
+        interactive: false,
+      }).addTo(map);
+    } else {
+      accuracyCircleRef.current.setLatLng([liveLocation.lat, liveLocation.lng]);
+      accuracyCircleRef.current.setRadius(radiusM);
+    }
+
     const labelPill = liveLabel
-      ? `<div style="position:absolute;bottom:16px;left:50%;transform:translateX(-50%);white-space:nowrap;background:#0f172a;color:#fff;font-size:10px;font-weight:700;padding:2px 7px;border-radius:9999px;box-shadow:0 2px 6px rgba(0,0,0,0.35);border:1.5px solid #22c55e;">${escapeHtml(liveLabel)}</div>`
+      ? `<div style="position:absolute;bottom:18px;left:50%;transform:translateX(-50%);white-space:nowrap;background:#0f172a;color:#fff;font-size:10px;font-weight:700;padding:2px 8px;border-radius:9999px;box-shadow:0 2px 6px rgba(0,0,0,0.3);border:1.5px solid #38bdf8;">${escapeHtml(liveLabel)}</div>`
       : '';
 
     const icon = L.divIcon({
       className: 'shared-live-marker',
-      html: `<div style="position:relative;width:20px;height:20px;transform:translate(-50%,-50%);">${labelPill}<div style="width:20px;height:20px;border-radius:50%;background:#16a34a;border:3px solid #fff;box-shadow:0 0 0 7px rgba(22,163,74,0.28),0 2px 8px rgba(0,0,0,0.35);"></div></div>`,
+      html: `<div style="position:relative;width:18px;height:18px;transform:translate(-50%,-50%);">${labelPill}<div style="width:18px;height:18px;border-radius:50%;background:#0284c7;border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.4);"></div></div>`,
       iconSize: [0, 0],
     });
 
@@ -225,12 +259,21 @@ export const SharedRouteMap: React.FC<SharedRouteMapProps> = ({
     if (followLiveLocation) {
       if (!hasCenteredLiveRef.current) {
         hasCenteredLiveRef.current = true;
-        map.panTo([liveLocation.lat, liveLocation.lng], { animate: true });
+        map.setView([liveLocation.lat, liveLocation.lng], Math.max(map.getZoom(), 14), {
+          animate: true,
+        });
       } else if (!map.getBounds().pad(-0.15).contains([liveLocation.lat, liveLocation.lng])) {
         map.panTo([liveLocation.lat, liveLocation.lng], { animate: true });
       }
     }
   }, [liveLocation, liveLabel, followLiveLocation]);
+
+  // Explicit user-triggered recenter onto real GPS position
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !liveLocation || recenterTrigger <= 0) return;
+    map.setView([liveLocation.lat, liveLocation.lng], 16, { animate: true });
+  }, [recenterTrigger]);
 
   return (
     <div
