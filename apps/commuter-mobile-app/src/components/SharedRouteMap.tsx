@@ -26,6 +26,7 @@ export interface SharedRouteMapProps {
   liveLocation?: (MapCoordinate & { heading?: number }) | null;
   liveLabel?: string;
   followLiveLocation?: boolean;
+  onMapClick?: (coord: MapCoordinate) => void;
   fitBoundsPadding?: {
     topLeft?: [number, number];
     bottomRight?: [number, number];
@@ -56,6 +57,7 @@ export const SharedRouteMap: React.FC<SharedRouteMapProps> = ({
   liveLocation = null,
   liveLabel,
   followLiveLocation = false,
+  onMapClick,
   fitBoundsPadding,
   heatLayer = [],
   style,
@@ -67,6 +69,8 @@ export const SharedRouteMap: React.FC<SharedRouteMapProps> = ({
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
   const liveMarkerRef = useRef<L.Marker | null>(null);
   const hasCenteredLiveRef = useRef<boolean>(false);
+  const onMapClickRef = useRef<((coord: MapCoordinate) => void) | undefined>(onMapClick);
+  onMapClickRef.current = onMapClick;
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -89,6 +93,12 @@ export const SharedRouteMap: React.FC<SharedRouteMapProps> = ({
 
     layerGroupRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
+
+    map.on('click', (e: L.LeafletMouseEvent) => {
+      if (onMapClickRef.current) {
+        onMapClickRef.current({ lat: e.latlng.lat, lng: e.latlng.lng });
+      }
+    });
 
     const resizeObserver =
       typeof ResizeObserver !== 'undefined'

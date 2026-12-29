@@ -351,6 +351,29 @@ export class RouteOverlapMatcher {
           plannedPath,
         });
       }
+      // Recompute real street-level road path if Graph has full OSM network and update safety.route_boundaries
+      for (const offer of this.offers.values()) {
+        if (!offer.tripId) continue;
+        const confirmed = this.getConfirmedMatchesForOffer(offer.id);
+        let fullPath: LatLng[];
+        if (confirmed.length > 0 && confirmed[confirmed.length - 1].plannedPath) {
+          fullPath = confirmed[confirmed.length - 1].plannedPath!;
+        } else {
+          fullPath = this.computeLegRoute(offer.origin, offer.destination).path;
+        }
+        offer.plannedPath = fullPath;
+        if (fullPath.length >= 2) {
+          const wkt = `LINESTRING(${fullPath.map((pt) => `${pt.lng} ${pt.lat}`).join(', ')})`;
+          await pool
+            .query(
+              `INSERT INTO safety.route_boundaries (trip_id, geom, mild_threshold_m, severe_threshold_m)
+               VALUES ($1, ST_GeomFromText($2, 4326), 250, 1000)
+               ON CONFLICT (trip_id) DO UPDATE SET geom = EXCLUDED.geom`,
+              [offer.tripId, wkt]
+            )
+            .catch(() => {});
+        }
+      }
     } catch {
       // Standalone mode without ride_offers/ride_requests tables
     }
@@ -1154,16 +1177,23 @@ export class RouteOverlapMatcher {
         lat: offer.origin.lat,
         lng: offer.origin.lng,
       });
-      confirmed.forEach((m, idx) => {
+      confirmed.forEach((m) => {
         const req = this.requests.get(m.requestId);
         if (req) {
-          stops.push({
-            name: `${m.riderName || 'Rider'} Pickup (${req.originName || 'Stop'})`,
-            stopName: `${m.riderName || 'Rider'} Pickup`,
-            seq: idx + 2,
-            lat: req.origin.lat,
-            lng: req.origin.lng,
-          });
+          const distFromExisting = Math.min(
+            ...stops.map((st) => haversineDistanceMeters(st, req.origin)),
+            haversineDistanceMeters(offer.destination, req.origin)
+          );
+          // Only add a distinct intermediate stop pin when passenger pickup is > 60m away from origin/destination
+          if (distFromExisting > 60) {
+            stops.push({
+              name: `${m.riderName || 'Rider'} Pickup (${req.originName || 'Stop'})`,
+              stopName: `${m.riderName || 'Rider'} Pickup`,
+              seq: stops.length + 1,
+              lat: req.origin.lat,
+              lng: req.origin.lng,
+            });
+          }
         }
       });
       stops.push({

@@ -2,7 +2,12 @@ import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { routingApi, RideMatchItem, RideOfferItem } from '../api/client';
 import { SharedRouteMap, MapCoordinate, SharedMapMarker } from '../components/SharedRouteMap';
 import { User } from '../types';
-import { CORRIDOR_HUB_COORDS, CORRIDOR_HUB_NAMES } from './PublishRideModal';
+import {
+  acquireCurrentGpsPosition,
+  reverseGeocodeName,
+  searchRealPlaces,
+  PlaceOption,
+} from '../utils/geolocation';
 
 interface RideMatchingProps {
   user: User | null;
@@ -16,10 +21,21 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
   onTrackCarpoolRide,
 }) => {
   const [activeTab, setActiveTab] = useState<'find' | 'offer' | 'my-rides'>('find');
-  const [originName, setOriginName] = useState('Battaramulla Junction');
-  const [destName, setDestName] = useState('Colombo Fort CBD');
+
+  // Real GPS / Searched / Map-Picked Origin & Destination (no hardcoded demo presets!)
+  const [originQuery, setOriginQuery] = useState('');
+  const [originCoord, setOriginCoord] = useState<{ lat: number; lng: number } | null>(null);
+  const [originResults, setOriginResults] = useState<PlaceOption[]>([]);
+
+  const [destQuery, setDestQuery] = useState('');
+  const [destCoord, setDestCoord] = useState<{ lat: number; lng: number } | null>(null);
+  const [destResults, setDestResults] = useState<PlaceOption[]>([]);
+
+  const [mapPickTarget, setMapPickTarget] = useState<'origin' | 'destination'>('destination');
+  const [locatingField, setLocatingField] = useState<'origin' | 'destination' | null>(null);
+
   const [timeWindow, setTimeWindow] = useState('08:15');
-  const [vehicleInput, setVehicleInput] = useState('Hybrid Sedan • WP-CAB-1234');
+  const [vehicleInput, setVehicleInput] = useState('');
   const [recurring, setRecurring] = useState(true);
   const [womenOnly, setWomenOnly] = useState(false);
   const [seats, setSeats] = useState(1);
@@ -34,7 +50,7 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
   const [rankedMatches, setRankedMatches] = useState<RideMatchItem[]>([]);
   const [hasSearchedMatches, setHasSearchedMatches] = useState(false);
 
-  const [selectedPreviewPath, setSelectedPreviewPath] = useState<MapCoordinate[] | null>(null);
+  const [selectedPreviewPath, setSelectedPreviewPath] = useState<MapCoordinate[]>([]);
   const [selectedPreviewLabels, setSelectedPreviewLabels] = useState<{ from: string; to: string } | null>(null);
   const [statusMessage, setStatusMessage] = useState<{ text: string; isError?: boolean } | null>(null);
 
@@ -58,19 +74,41 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
     };
   }, [refreshCarpoolState]);
 
-  // Compute road preview whenever origin/dest selection changes and no explicit card is selected
+  // Automatically read the user's real live GPS location for Pickup on mount if available
   useEffect(() => {
-    const orig = CORRIDOR_HUB_COORDS[originName];
-    const dest = CORRIDOR_HUB_COORDS[destName];
-    if (!orig || !dest || originName === destName) return;
+    let active = true;
+    setLocatingField('origin');
+    acquireCurrentGpsPosition(10000)
+      .then(async (fix) => {
+        if (!active) return;
+        setOriginCoord({ lat: fix.lat, lng: fix.lng });
+        const label = await reverseGeocodeName(fix.lat, fix.lng);
+        if (active) setOriginQuery(label);
+      })
+      .catch(() => {
+        // User can tap Use My GPS, type an address, or tap on the map
+      })
+      .finally(() => {
+        if (active) setLocatingField(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
+  // Compute real street-by-street OSM road path whenever both real coordinates exist
+  useEffect(() => {
+    if (!originCoord || !destCoord) return;
     let cancelled = false;
     routingApi
-      .computeRoute({ origin: orig, destination: dest, algorithm: 'astar' })
+      .computeRoute({ origin: originCoord, destination: destCoord, algorithm: 'astar' })
       .then((res) => {
         if (!cancelled && res.path?.length >= 2) {
           setSelectedPreviewPath(res.path);
-          setSelectedPreviewLabels({ from: originName, to: destName });
+          setSelectedPreviewLabels({
+            from: originQuery || `${originCoord.lat.toFixed(4)}, ${originCoord.lng.toFixed(4)}`,
+            to: destQuery || `${destCoord.lat.toFixed(4)}, ${destCoord.lng.toFixed(4)}`,
+          });
         }
       })
       .catch(() => {});
@@ -78,56 +116,163 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [originName, destName]);
+  }, [originCoord, destCoord]);
+
+  const handleUseRealGps = async (target: 'origin' | 'destination') => {
+    try {
+      setStatusMessage(null);
+      setLocatingField(target);
+      const fix = await acquireCurrentGpsPosition(12000);
+      const label = await reverseGeocodeName(fix.lat, fix.lng);
+      if (target === 'origin') {
+        setOriginCoord({ lat: fix.lat, lng: fix.lng });
+        setOriginQuery(label);
+        setOriginResults([]);
+      } else {
+        setDestCoord({ lat: fix.lat, lng: fix.lng });
+        setDestQuery(label);
+        setDestResults([]);
+      }
+    } catch (err: any) {
+      setStatusMessage({
+        text: err?.message || 'Unable to acquire real GPS position.',
+        isError: true,
+      });
+    } finally {
+      setLocatingField(null);
+    }
+  };
+
+  const handleSearchInput = async (target: 'origin' | 'destination', value: string) => {
+    if (target === 'origin') {
+      setOriginQuery(value);
+      setOriginCoord(null);
+      const found = await searchRealPlaces(value);
+      setOriginResults(found);
+    } else {
+      setDestQuery(value);
+      setDestCoord(null);
+      const found = await searchRealPlaces(value);
+      setDestResults(found);
+    }
+  };
+
+  const handleMapClick = async (coord: MapCoordinate) => {
+    if (activeTab === 'my-rides') return;
+    setStatusMessage(null);
+    const label = await reverseGeocodeName(coord.lat, coord.lng);
+    if (mapPickTarget === 'origin') {
+      setOriginCoord(coord);
+      setOriginQuery(label);
+      setOriginResults([]);
+      setMapPickTarget('destination');
+    } else {
+      setDestCoord(coord);
+      setDestQuery(label);
+      setDestResults([]);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (originName === destName) {
-      setStatusMessage({ text: 'Origin and destination must be different hubs.', isError: true });
+    setStatusMessage(null);
+
+    if (!user?.id) {
+      setStatusMessage({ text: 'Please sign in to publish or match rides.', isError: true });
       return;
     }
 
-    const orig = CORRIDOR_HUB_COORDS[originName];
-    const dest = CORRIDOR_HUB_COORDS[destName];
+    let finalOrigin = originCoord;
+    let finalOriginName = originQuery.trim();
+    if (!finalOrigin && finalOriginName) {
+      const searched = await searchRealPlaces(finalOriginName);
+      if (searched.length > 0) {
+        finalOrigin = { lat: searched[0].lat, lng: searched[0].lng };
+        finalOriginName = searched[0].name;
+        setOriginCoord(finalOrigin);
+      }
+    }
+
+    let finalDest = destCoord;
+    let finalDestName = destQuery.trim();
+    if (!finalDest && finalDestName) {
+      const searched = await searchRealPlaces(finalDestName);
+      if (searched.length > 0) {
+        finalDest = { lat: searched[0].lat, lng: searched[0].lng };
+        finalDestName = searched[0].name;
+        setDestCoord(finalDest);
+      }
+    }
+
+    if (!finalOrigin) {
+      setStatusMessage({
+        text: 'Set your Pickup using "Use My GPS", searching a street, or tapping Pickup (A) on the map.',
+        isError: true,
+      });
+      return;
+    }
+    if (!finalDest) {
+      setStatusMessage({
+        text: 'Set your Destination by searching a street/office or tapping Destination (B) on the map.',
+        isError: true,
+      });
+      return;
+    }
+    if (Math.hypot(finalOrigin.lat - finalDest.lat, finalOrigin.lng - finalDest.lng) < 0.0005) {
+      setStatusMessage({
+        text: 'Pickup and destination must be at different coordinates.',
+        isError: true,
+      });
+      return;
+    }
+    if (activeTab === 'offer' && !vehicleInput.trim()) {
+      setStatusMessage({
+        text: 'Please enter your real vehicle model and registration plate.',
+        isError: true,
+      });
+      return;
+    }
 
     try {
       setSubmitting(true);
-      setStatusMessage(null);
 
       if (activeTab === 'offer') {
         const res = await routingApi.publishRide({
           type: 'offer',
-          userId: String(user?.id || '1'),
-          userName: user?.fullName || 'Corporate Driver',
-          originName,
-          destinationName: destName,
-          origin: orig,
-          destination: dest,
+          userId: String(user.id),
+          userName: user.fullName,
+          originName: finalOriginName || `${finalOrigin.lat.toFixed(4)}, ${finalOrigin.lng.toFixed(4)}`,
+          destinationName: finalDestName || `${finalDest.lat.toFixed(4)}, ${finalDest.lng.toFixed(4)}`,
+          origin: finalOrigin,
+          destination: finalDest,
           timeWindowStart: timeWindow,
           recurring,
           womenOnly,
           seats: Math.max(1, seats),
-          vehicle: vehicleInput.trim() || 'Corporate Carpool Sedan',
+          vehicle: vehicleInput.trim(),
         });
 
         await refreshCarpoolState();
         if (res?.data?.plannedPath?.length >= 2) {
           setSelectedPreviewPath(res.data.plannedPath);
-          setSelectedPreviewLabels({ from: originName, to: destName });
+          setSelectedPreviewLabels({
+            from: res.data.originName || finalOriginName,
+            to: res.data.destinationName || finalDestName,
+          });
         }
         setStatusMessage({
-          text: `Ride offer published (${originName} → ${destName})! Switching to My Carpools so you can start the ride anytime.`,
+          text: `Ride offer published! Open My Carpools to start your ride and broadcast real-time GPS.`,
         });
         setActiveTab('my-rides');
       } else {
         const res = await routingApi.publishRide({
           type: 'request',
-          userId: String(user?.id || '1'),
-          userName: user?.fullName || 'Commuter Employee',
-          originName,
-          destinationName: destName,
-          origin: orig,
-          destination: dest,
+          userId: String(user.id),
+          userName: user.fullName,
+          originName: finalOriginName || `${finalOrigin.lat.toFixed(4)}, ${finalOrigin.lng.toFixed(4)}`,
+          destinationName: finalDestName || `${finalDest.lat.toFixed(4)}, ${finalDest.lng.toFixed(4)}`,
+          origin: finalOrigin,
+          destination: finalDest,
           timeWindowStart: timeWindow,
           womenOnly,
           seats: Math.max(1, seats),
@@ -142,15 +287,15 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
         if (found.length > 0 && found[0].plannedPath && found[0].plannedPath.length >= 2) {
           setSelectedPreviewPath(found[0].plannedPath);
           setSelectedPreviewLabels({
-            from: found[0].originName || originName,
-            to: found[0].destinationName || destName,
+            from: found[0].originName || finalOriginName,
+            to: found[0].destinationName || finalDestName,
           });
         }
         setStatusMessage({
           text:
             found.length > 0
-              ? `Found ${found.length} matching carpool ride${found.length > 1 ? 's' : ''} within 2.5 km detour!`
-              : 'No published ride matched within the 2,500m detour threshold. Check Available Published Rides below or publish an offer!',
+              ? `Found ${found.length} matching carpool ride${found.length > 1 ? 's' : ''} within 2.5 km road detour!`
+              : 'No published ride matched within 2,500m detour for those coordinates. Browse open rides below!',
         });
       }
     } catch (err: any) {
@@ -176,7 +321,7 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
       );
       await refreshCarpoolState();
       setStatusMessage({
-        text: 'Match confirmed! When the rider starts the ride, tap "Track Rider Live" to see their live GPS location.',
+        text: 'Match confirmed! Tap "Track Rider Live" to view the rider\'s real GPS location when the ride starts.',
       });
     } catch (err: any) {
       setStatusMessage({
@@ -190,31 +335,27 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
     try {
       setJoiningOfferId(offer.id);
       setStatusMessage(null);
-      // If passenger selected a custom pickup/dropoff different from each other, try matching with their pickup/dropoff if compatible;
-      // otherwise join directly along the offer's route stops so 1-tap join always works smoothly!
-      const orig = CORRIDOR_HUB_COORDS[originName];
-      const dest = CORRIDOR_HUB_COORDS[destName];
+
       let res;
-      try {
-        if (orig && dest && originName !== destName) {
+      if (originCoord && destCoord) {
+        try {
           res = await routingApi.joinRideOffer(offer.id, {
             userName: user?.fullName,
-            originName,
-            destinationName: destName,
-            origin: orig,
-            destination: dest,
+            originName: originQuery || undefined,
+            destinationName: destQuery || undefined,
+            origin: originCoord,
+            destination: destCoord,
             seats: 1,
             womenOnly: offer.womenOnly ? true : womenOnly,
           });
-        } else {
+        } catch {
           res = await routingApi.joinRideOffer(offer.id, {
             userName: user?.fullName,
             seats: 1,
-            womenOnly: offer.womenOnly ? true : womenOnly,
+            womenOnly: Boolean(offer.womenOnly),
           });
         }
-      } catch {
-        // Fallback to joining directly along the offer's published origin -> destination stops
+      } else {
         res = await routingApi.joinRideOffer(offer.id, {
           userName: user?.fullName,
           seats: 1,
@@ -227,7 +368,7 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
       }
       await refreshCarpoolState();
       setStatusMessage({
-        text: res.message || 'Joined carpool ride! View it under My Carpools to track live location.',
+        text: res.message || 'Joined carpool ride! Open Live Tracking to view the rider\'s real GPS.',
       });
       setActiveTab('my-rides');
     } catch (err: any) {
@@ -274,13 +415,11 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
     }
   };
 
-  // Passenger matches where current user is the rider (not the host)
   const myPassengerMatches = useMemo(
     () => myMatches.filter((m) => String(m.riderUserId) === currentUserId),
     [myMatches, currentUserId]
   );
 
-  // Open offers published by other colleagues (or all open offers)
   const openOffers = useMemo(
     () =>
       publishedOffers.filter(
@@ -291,34 +430,46 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
 
   const myCarpoolsCount = myOffers.length + myPassengerMatches.length;
 
-  const previewPath: MapCoordinate[] = useMemo(() => {
-    if (selectedPreviewPath && selectedPreviewPath.length >= 2) {
-      return selectedPreviewPath;
-    }
-    const orig = CORRIDOR_HUB_COORDS[originName] || CORRIDOR_HUB_COORDS['Battaramulla Junction'];
-    const dest = CORRIDOR_HUB_COORDS[destName] || CORRIDOR_HUB_COORDS['Colombo Fort CBD'];
-    return [orig, dest];
-  }, [selectedPreviewPath, originName, destName]);
-
   const previewMarkers: SharedMapMarker[] = useMemo(() => {
-    if (previewPath.length < 2) return [];
-    return [
-      {
-        lat: previewPath[0].lat,
-        lng: previewPath[0].lng,
+    if (selectedPreviewPath.length >= 2) {
+      return [
+        {
+          lat: selectedPreviewPath[0].lat,
+          lng: selectedPreviewPath[0].lng,
+          label: 'A',
+          title: selectedPreviewLabels?.from || originQuery || 'Pickup',
+          color: '#0d631b',
+        },
+        {
+          lat: selectedPreviewPath[selectedPreviewPath.length - 1].lat,
+          lng: selectedPreviewPath[selectedPreviewPath.length - 1].lng,
+          label: 'B',
+          title: selectedPreviewLabels?.to || destQuery || 'Destination',
+          color: '#ba1a1a',
+        },
+      ];
+    }
+    const list: SharedMapMarker[] = [];
+    if (originCoord) {
+      list.push({
+        lat: originCoord.lat,
+        lng: originCoord.lng,
         label: 'A',
-        title: selectedPreviewLabels?.from || originName,
+        title: originQuery || 'Pickup',
         color: '#0d631b',
-      },
-      {
-        lat: previewPath[previewPath.length - 1].lat,
-        lng: previewPath[previewPath.length - 1].lng,
+      });
+    }
+    if (destCoord) {
+      list.push({
+        lat: destCoord.lat,
+        lng: destCoord.lng,
         label: 'B',
-        title: selectedPreviewLabels?.to || destName,
+        title: destQuery || 'Destination',
         color: '#ba1a1a',
-      },
-    ];
-  }, [previewPath, selectedPreviewLabels, originName, destName]);
+      });
+    }
+    return list;
+  }, [selectedPreviewPath, selectedPreviewLabels, originCoord, destCoord, originQuery, destQuery]);
 
   return (
     <div className="max-w-lg mx-auto w-full px-4 py-3 pb-24 space-y-4 font-sans">
@@ -328,7 +479,7 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
           <div>
             <h2 className="text-base font-bold text-on-surface">Carpool &amp; Ride Matching</h2>
             <p className="text-xs text-on-surface-variant">
-              Publish rides, match along your corridor &amp; share live GPS
+              Use real device GPS or tap the map to publish &amp; match rides
             </p>
           </div>
           <span className="text-[11px] font-bold text-primary bg-primary/10 px-2.5 py-1 rounded-full">
@@ -399,39 +550,109 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
           </div>
         )}
 
-        {/* Find / Offer Form */}
+        {/* Find / Offer Form using Real GPS + Real Place Search + Map Tap */}
         {activeTab !== 'my-rides' && (
           <form onSubmit={handleSubmit} className="space-y-3 text-xs pt-1">
-            <div className="grid grid-cols-2 gap-2">
-              <label className="block">
-                <span className="font-semibold text-on-surface-variant">Pickup Hub</span>
-                <select
-                  value={originName}
-                  onChange={(e) => setOriginName(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-outline-variant/40 bg-surface-container-low px-2.5 py-2 font-medium text-on-surface"
+            {/* Pickup Origin */}
+            <div className="relative">
+              <div className="flex items-center justify-between mb-1">
+                <span className="font-semibold text-on-surface-variant">
+                  Pickup (A){' '}
+                  {originCoord && (
+                    <span className="font-mono text-primary">
+                      · {originCoord.lat.toFixed(4)}, {originCoord.lng.toFixed(4)}
+                    </span>
+                  )}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleUseRealGps('origin')}
+                  disabled={locatingField === 'origin'}
+                  className="text-[11px] font-bold text-primary flex items-center gap-0.5 hover:underline cursor-pointer"
                 >
-                  {CORRIDOR_HUB_NAMES.map((label) => (
-                    <option key={label} value={label}>
-                      {label}
-                    </option>
+                  <span className="material-symbols-outlined text-[14px]">my_location</span>
+                  <span>{locatingField === 'origin' ? 'Reading GPS...' : 'Use My GPS'}</span>
+                </button>
+              </div>
+              <input
+                type="text"
+                value={originQuery}
+                onChange={(e) => handleSearchInput('origin', e.target.value)}
+                placeholder="Tap 'Use My GPS', search street/area, or tap map..."
+                className="w-full rounded-xl border border-outline-variant/40 bg-surface-container-low px-3 py-2 font-medium text-on-surface outline-none"
+              />
+              {originResults.length > 0 && (
+                <div className="absolute top-full left-0 right-0 z-30 mt-1 bg-white border border-outline-variant/40 rounded-xl shadow-lg max-h-36 overflow-y-auto">
+                  {originResults.map((item, idx) => (
+                    <button
+                      key={`rm-orig-${idx}`}
+                      type="button"
+                      onClick={() => {
+                        setOriginCoord({ lat: item.lat, lng: item.lng });
+                        setOriginQuery(item.name);
+                        setOriginResults([]);
+                      }}
+                      className="w-full text-left px-3 py-2 text-xs hover:bg-surface-container-low border-b last:border-b-0 border-outline-variant/20 cursor-pointer"
+                    >
+                      <span className="font-semibold text-on-surface">{item.name}</span>
+                      <span className="block text-[10px] font-mono text-outline">
+                        {item.lat.toFixed(4)}, {item.lng.toFixed(4)}
+                      </span>
+                    </button>
                   ))}
-                </select>
-              </label>
+                </div>
+              )}
+            </div>
 
-              <label className="block">
-                <span className="font-semibold text-on-surface-variant">Destination Hub</span>
-                <select
-                  value={destName}
-                  onChange={(e) => setDestName(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-outline-variant/40 bg-surface-container-low px-2.5 py-2 font-medium text-on-surface"
+            {/* Destination */}
+            <div className="relative">
+              <div className="flex items-center justify-between mb-1">
+                <span className="font-semibold text-on-surface-variant">
+                  Destination (B){' '}
+                  {destCoord && (
+                    <span className="font-mono text-error">
+                      · {destCoord.lat.toFixed(4)}, {destCoord.lng.toFixed(4)}
+                    </span>
+                  )}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleUseRealGps('destination')}
+                  disabled={locatingField === 'destination'}
+                  className="text-[11px] font-bold text-secondary flex items-center gap-0.5 hover:underline cursor-pointer"
                 >
-                  {CORRIDOR_HUB_NAMES.map((label) => (
-                    <option key={label} value={label}>
-                      {label}
-                    </option>
+                  <span className="material-symbols-outlined text-[14px]">my_location</span>
+                  <span>{locatingField === 'destination' ? 'Reading GPS...' : 'Use GPS'}</span>
+                </button>
+              </div>
+              <input
+                type="text"
+                value={destQuery}
+                onChange={(e) => handleSearchInput('destination', e.target.value)}
+                placeholder="Search destination street/office or tap map below..."
+                className="w-full rounded-xl border border-outline-variant/40 bg-surface-container-low px-3 py-2 font-medium text-on-surface outline-none"
+              />
+              {destResults.length > 0 && (
+                <div className="absolute top-full left-0 right-0 z-30 mt-1 bg-white border border-outline-variant/40 rounded-xl shadow-lg max-h-36 overflow-y-auto">
+                  {destResults.map((item, idx) => (
+                    <button
+                      key={`rm-dest-${idx}`}
+                      type="button"
+                      onClick={() => {
+                        setDestCoord({ lat: item.lat, lng: item.lng });
+                        setDestQuery(item.name);
+                        setDestResults([]);
+                      }}
+                      className="w-full text-left px-3 py-2 text-xs hover:bg-surface-container-low border-b last:border-b-0 border-outline-variant/20 cursor-pointer"
+                    >
+                      <span className="font-semibold text-on-surface">{item.name}</span>
+                      <span className="block text-[10px] font-mono text-outline">
+                        {item.lat.toFixed(4)}, {item.lng.toFixed(4)}
+                      </span>
+                    </button>
                   ))}
-                </select>
-              </label>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-2">
@@ -464,12 +685,15 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
 
             {activeTab === 'offer' && (
               <label className="block">
-                <span className="font-semibold text-on-surface-variant">Vehicle Model &amp; Plate</span>
+                <span className="font-semibold text-on-surface-variant">
+                  Your Vehicle Model &amp; Plate
+                </span>
                 <input
                   type="text"
+                  required
                   value={vehicleInput}
                   onChange={(e) => setVehicleInput(e.target.value)}
-                  placeholder="e.g. Hybrid Sedan • WP-CAB-1234"
+                  placeholder="Enter your vehicle model & registration plate"
                   className="mt-1 w-full rounded-xl border border-outline-variant/40 bg-surface-container-low px-3 py-2 font-medium text-on-surface"
                 />
               </label>
@@ -504,7 +728,7 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
               {submitting
                 ? activeTab === 'offer'
                   ? 'Publishing Ride Offer...'
-                  : 'Computing A* Route Overlap...'
+                  : 'Computing OSM Road Overlap...'
                 : activeTab === 'find'
                   ? 'Search Ranked Corridor Matches'
                   : 'Publish Carpool Ride Offer'}
@@ -513,23 +737,47 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
         )}
       </div>
 
-      {/* Real Road-Network Map Preview */}
-      <div className="relative">
-        <SharedRouteMap
-          routePolyline={previewPath}
-          markers={previewMarkers}
-          heightClass="h-48"
-        />
-        {selectedPreviewLabels && (
-          <div className="mt-1.5 px-1 flex items-center justify-between text-[11px] text-on-surface-variant">
-            <span className="font-semibold truncate">
-              Corridor: {selectedPreviewLabels.from} → {selectedPreviewLabels.to}
-            </span>
-            <span className="text-primary font-bold shrink-0">
-              {previewPath.length} road pts
-            </span>
+      {/* Interactive Real Road-Network Map & Tap-to-Pin Selector */}
+      <div className="space-y-1.5">
+        {activeTab !== 'my-rides' && (
+          <div className="flex items-center justify-between text-[11px] px-0.5">
+            <div className="flex items-center gap-1.5">
+              <span className="text-on-surface-variant font-semibold">Tap map to set:</span>
+              <button
+                type="button"
+                onClick={() => setMapPickTarget('origin')}
+                className={`px-2.5 py-0.5 rounded-full font-bold cursor-pointer ${
+                  mapPickTarget === 'origin'
+                    ? 'bg-primary text-on-primary'
+                    : 'bg-surface-container-high text-on-surface-variant'
+                }`}
+              >
+                Pickup (A)
+              </button>
+              <button
+                type="button"
+                onClick={() => setMapPickTarget('destination')}
+                className={`px-2.5 py-0.5 rounded-full font-bold cursor-pointer ${
+                  mapPickTarget === 'destination'
+                    ? 'bg-error text-on-error'
+                    : 'bg-surface-container-high text-on-surface-variant'
+                }`}
+              >
+                Destination (B)
+              </button>
+            </div>
+            {selectedPreviewPath.length >= 2 && (
+              <span className="text-primary font-bold">{selectedPreviewPath.length} road pts</span>
+            )}
           </div>
         )}
+
+        <SharedRouteMap
+          routePolyline={selectedPreviewPath}
+          markers={previewMarkers}
+          onMapClick={activeTab !== 'my-rides' ? handleMapClick : undefined}
+          heightClass="h-52"
+        />
       </div>
 
       {/* TAB 1: FIND RIDE — Ranked Search Results + All Published Carpool Rides */}
@@ -543,7 +791,7 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
 
               {rankedMatches.length === 0 ? (
                 <div className="p-3.5 rounded-2xl bg-surface-container-lowest border border-outline-variant/30 text-xs text-on-surface-variant">
-                  No published ride offer was within 2,500m detour for {originName} → {destName}. You can still join any open ride offer below!
+                  No published ride offer was within 2,500m detour for your selected coordinates. You can join an open ride offer below!
                 </div>
               ) : (
                 rankedMatches.map((m) => {
@@ -555,8 +803,8 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
                         if (m.plannedPath && m.plannedPath.length >= 2) {
                           setSelectedPreviewPath(m.plannedPath);
                           setSelectedPreviewLabels({
-                            from: m.originName || originName,
-                            to: m.destinationName || destName,
+                            from: m.originName || 'Pickup',
+                            to: m.destinationName || 'Destination',
                           });
                         }
                       }}
@@ -646,7 +894,7 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
                 <span className="material-symbols-outlined text-3xl text-outline">directions_car</span>
                 <p className="text-xs font-bold text-on-surface">No carpool offers published yet</p>
                 <p className="text-[11px] text-on-surface-variant">
-                  Switch to the <strong>Publish Ride</strong> tab to publish the first colleague carpool ride!
+                  Switch to <strong>Publish Ride</strong> to publish a ride from your real GPS location!
                 </p>
               </div>
             ) : (
@@ -696,7 +944,7 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
                           {offer.originName} → {offer.destinationName}
                         </p>
                         <p className="text-[11px] text-on-surface-variant mt-0.5">
-                          {offer.vehicle || 'Corporate Carpool'} · Departs {offer.timeWindowStart || '08:00'}
+                          {offer.vehicle} · Departs {offer.timeWindowStart || '08:00'}
                         </p>
                       </div>
 
@@ -730,9 +978,7 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
                             className="px-3.5 py-1.5 rounded-xl bg-primary text-on-primary text-xs font-bold cursor-pointer flex items-center gap-1"
                           >
                             <span className="material-symbols-outlined text-[15px]">navigation</span>
-                            <span>
-                              {isLive ? 'Open Live Nav' : 'Start Ride & Share GPS'}
-                            </span>
+                            <span>{isLive ? 'Open Live Nav' : 'Start Ride & Share GPS'}</span>
                           </button>
                         )
                       ) : alreadyJoinedMatch ? (
@@ -784,7 +1030,7 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
       {/* TAB 3: MY CARPOOLS — Host Ride Controls & Passenger Live Tracking */}
       {activeTab === 'my-rides' && (
         <div className="space-y-4">
-          {/* Section A: Rides I Published (As Rider / Host) */}
+          {/* Section A: Rides I Published */}
           <div className="space-y-2.5">
             <h3 className="text-xs font-bold uppercase tracking-wider text-primary">
               Rides I Published ({myOffers.length})
@@ -823,18 +1069,17 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
                               : 'bg-secondary-fixed text-on-secondary-fixed'
                         }`}
                       >
-                        {isLive ? 'Live · Sharing GPS' : offer.tripStatus || 'scheduled'}
+                        {isLive ? 'Live · Real GPS' : offer.tripStatus || 'scheduled'}
                       </span>
                     </div>
 
-                    {/* Matched Passengers List */}
                     <div className="bg-surface-container-low p-2.5 rounded-xl space-y-1.5">
                       <span className="text-[10px] font-bold uppercase text-on-surface-variant block">
                         Matched Passengers ({offer.matchedRiders?.length || 0})
                       </span>
                       {!offer.matchedRiders || offer.matchedRiders.length === 0 ? (
                         <p className="text-xs text-on-surface-variant">
-                          Waiting for colleagues to match — you can still start the ride anytime to broadcast live GPS.
+                          Waiting for colleagues to match — start the ride anytime to broadcast your real GPS location.
                         </p>
                       ) : (
                         offer.matchedRiders.map((r, idx) => (
@@ -866,7 +1111,7 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
                             {startingTripId === offer.tripId
                               ? 'Starting...'
                               : isLive
-                                ? 'Open Live Navigation (Sharing GPS)'
+                                ? 'Open Live Navigation (Real GPS)'
                                 : 'Start Ride & Share Live Location'}
                           </span>
                         </button>
@@ -888,7 +1133,7 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
             )}
           </div>
 
-          {/* Section B: Rides I Joined (As Passenger) */}
+          {/* Section B: Rides I Joined */}
           <div className="space-y-2.5">
             <h3 className="text-xs font-bold uppercase tracking-wider text-secondary">
               Rides I Matched As Passenger ({myPassengerMatches.length})
@@ -947,9 +1192,7 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
                       >
                         <span className="material-symbols-outlined text-[16px]">radar</span>
                         <span>
-                          {isLive
-                            ? 'View Rider Live Location Now'
-                            : 'Open Live Tracking Map'}
+                          {isLive ? 'View Rider Live Location Now' : 'Open Live Tracking Map'}
                         </span>
                       </button>
                     )}

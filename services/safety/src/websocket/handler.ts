@@ -128,7 +128,7 @@ export async function loadLatestTripTelemetry(tripId: number): Promise<{
       tripStatus = statusRes.rows[0].status;
     }
 
-    if (!lastLocation) {
+    if (!lastLocation && tripStatus === 'in_progress') {
       const locRes = await pool.query(
         `SELECT user_id,
                 ST_Y(geom::geometry) AS lat,
@@ -139,7 +139,7 @@ export async function loadLatestTripTelemetry(tripId: number): Promise<{
                 recorded_at
          FROM safety.tracking_points
          WHERE trip_id = $1
-           AND recorded_at > now() - interval '6 hours'
+           AND recorded_at > now() - interval '15 minutes'
          ORDER BY recorded_at DESC
          LIMIT 1`,
         [tripId]

@@ -1150,7 +1150,7 @@ export const walletApi = {
         balanceMinor,
         currency: res.data?.currency || 'LKR',
         co2SavedKg: Number(res.data?.co2SavedKg ?? 0),
-        corporateCardLast4: res.data?.corporateCardLast4 || '8882',
+        corporateCardLast4: res.data?.corporateCardLast4 || '',
       };
     } catch {
       return {
@@ -1158,7 +1158,7 @@ export const walletApi = {
         balanceMinor: 0,
         currency: 'LKR',
         co2SavedKg: 0,
-        corporateCardLast4: '8882',
+        corporateCardLast4: '',
       };
     }
   },
