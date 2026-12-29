@@ -144,37 +144,6 @@ export const DriverDashboard: React.FC<DriverDashboardProps> = ({
         </button>
       </div>
 
-      {/* Quick Access Bar: Start Ride & Scan Pass */}
-      <div className="grid grid-cols-2 gap-3 mb-4">
-        <button
-          onClick={() => onStartRideClick?.(selectedTripId)}
-          disabled={!selectedTripId}
-          className="p-3.5 bg-surface-container-low border border-outline-variant/30 rounded-2xl hover:bg-surface-container-high transition-all text-left shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex flex-col gap-2"
-        >
-          <div className="w-9 h-9 rounded-xl bg-secondary text-on-secondary flex items-center justify-center font-bold">
-            <span className="material-symbols-outlined text-[20px]">play_arrow</span>
-          </div>
-          <div>
-            <div className="font-bold text-xs text-on-surface">Start Active Ride</div>
-            <div className="text-[10px] text-on-surface-variant">Live telematics &amp; boarding gate</div>
-          </div>
-        </button>
-
-        <button
-          onClick={() => onScanPassClick?.(selectedTripId)}
-          disabled={!selectedTripId}
-          className="p-3.5 bg-surface-container-low border border-outline-variant/30 rounded-2xl hover:bg-surface-container-high transition-all text-left shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex flex-col gap-2"
-        >
-          <div className="w-9 h-9 rounded-xl bg-primary text-on-primary flex items-center justify-center font-bold">
-            <span className="material-symbols-outlined text-[20px]">qr_code_scanner</span>
-          </div>
-          <div>
-            <div className="font-bold text-xs text-on-surface">Scan Passenger Pass</div>
-            <div className="text-[10px] text-on-surface-variant">Validate rotating QR tokens</div>
-          </div>
-        </button>
-      </div>
-
       {/* Published Carpool Ride Offers */}
       {myCarpoolOffers.length > 0 && (
         <div className="space-y-3 mb-5">
