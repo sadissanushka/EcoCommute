@@ -58,17 +58,26 @@ export const ScanPassengerPass: React.FC<ScanPassengerPassProps> = ({
         return;
       }
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: false,
-      });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false,
+        });
+      } catch {
+        // Fallback for laptop/desktop webcams that reject facingMode constraints
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: true,
+          audio: false,
+        });
+      }
 
       streamRef.current = stream;
+      setCameraActive(true);
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play().catch(() => {});
       }
-      setCameraActive(true);
     } catch (err: any) {
       console.warn('Camera stream error:', err);
       setCameraActive(false);
@@ -199,6 +208,18 @@ export const ScanPassengerPass: React.FC<ScanPassengerPassProps> = ({
       clearInterval(interval);
     };
   }, [cameraActive, tripId]);
+
+  // Attach active MediaStream to <video> whenever cameraActive mounts/toggles
+  useEffect(() => {
+    const videoEl = videoRef.current;
+    const stream = streamRef.current;
+    if (cameraActive && videoEl && stream) {
+      if (videoEl.srcObject !== stream) {
+        videoEl.srcObject = stream;
+      }
+      videoEl.play().catch(() => {});
+    }
+  }, [cameraActive]);
 
   // Clean up camera on unmount
   useEffect(() => {
@@ -386,17 +407,19 @@ export const ScanPassengerPass: React.FC<ScanPassengerPassProps> = ({
 
         {/* QR Scanner Viewfinder with Live Camera Stream */}
         <div className="relative w-full h-72 rounded-2xl bg-black overflow-hidden shadow-lg flex flex-col justify-between p-3.5">
-          {/* Real Live Video Feed */}
-          {cameraActive ? (
-            <video
-              ref={videoRef}
-              autoPlay
-              playsInline
-              muted
-              className="absolute inset-0 w-full h-full object-cover"
-            />
-          ) : (
-            <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-surface-container-lowest">
+          {/* Real Live Video Feed (kept mounted so videoRef is always ready for srcObject) */}
+          <video
+            ref={videoRef}
+            autoPlay
+            playsInline
+            muted
+            className={`absolute inset-0 w-full h-full object-cover transition-opacity ${
+              cameraActive ? 'opacity-100' : 'opacity-0 pointer-events-none'
+            }`}
+          />
+
+          {!cameraActive && (
+            <div className="absolute inset-0 z-20 flex flex-col items-center justify-center p-6 text-center bg-surface-container-lowest">
               <span className="material-symbols-outlined text-[40px] text-on-surface-variant mb-2">
                 videocam_off
               </span>
