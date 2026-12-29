@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { routingApi, RideMatchItem, RideOfferItem } from '../api/client';
 import { SharedRouteMap, MapCoordinate, SharedMapMarker } from '../components/SharedRouteMap';
+import { RideCarbonSplitCard, PowertrainType } from '../components/RideCarbonSplitCard';
 import { User } from '../types';
 import {
   acquireCurrentGpsPosition,
@@ -68,6 +69,8 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
   const [hasSearchedMatches, setHasSearchedMatches] = useState(false);
 
   const [selectedPreviewPath, setSelectedPreviewPath] = useState<MapCoordinate[]>([]);
+  const [routeDistanceKm, setRouteDistanceKm] = useState<number | null>(null);
+  const [fuelType, setFuelType] = useState<PowertrainType>('HYBRID');
   const [selectedPreviewLabels, setSelectedPreviewLabels] = useState<{ from: string; to: string } | null>(null);
   const [statusMessage, setStatusMessage] = useState<{ text: string; isError?: boolean } | null>(null);
 
@@ -167,13 +170,17 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
 
   // Compute real street-by-street OSM road path whenever both real coordinates exist
   useEffect(() => {
-    if (!originCoord || !destCoord) return;
+    if (!originCoord || !destCoord) {
+      setRouteDistanceKm(null);
+      return;
+    }
     let cancelled = false;
     routingApi
       .computeRoute({ origin: originCoord, destination: destCoord, algorithm: 'astar' })
       .then((res) => {
         if (!cancelled && res.path?.length >= 2) {
           setSelectedPreviewPath(res.path);
+          setRouteDistanceKm(Number((res.distanceM / 1000).toFixed(1)));
           setSelectedPreviewLabels({
             from: originQuery || `${originCoord.lat.toFixed(4)}, ${originCoord.lng.toFixed(4)}`,
             to: destQuery || `${destCoord.lat.toFixed(4)}, ${destCoord.lng.toFixed(4)}`,
@@ -791,19 +798,28 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
             </div>
 
             {activeTab === 'offer' && (
-              <label className="block">
-                <span className="font-semibold text-on-surface-variant">
-                  Your Vehicle Model &amp; Plate
-                </span>
-                <input
-                  type="text"
-                  required
-                  value={vehicleInput}
-                  onChange={(e) => setVehicleInput(e.target.value)}
-                  placeholder="Enter your vehicle model & registration plate"
-                  className="mt-1 w-full rounded-xl border border-outline-variant/40 bg-surface-container-low px-3 py-2 font-medium text-on-surface"
+              <>
+                <label className="block">
+                  <span className="font-semibold text-on-surface-variant">
+                    Your Vehicle Model &amp; Plate
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={vehicleInput}
+                    onChange={(e) => setVehicleInput(e.target.value)}
+                    placeholder="Enter your vehicle model & registration plate"
+                    className="mt-1 w-full rounded-xl border border-outline-variant/40 bg-surface-container-low px-3 py-2 font-medium text-on-surface"
+                  />
+                </label>
+
+                <RideCarbonSplitCard
+                  distanceKm={routeDistanceKm}
+                  seats={seats}
+                  fuelType={fuelType}
+                  onChangeFuelType={setFuelType}
                 />
-              </label>
+              </>
             )}
 
             <div className="flex items-center justify-between pt-1">

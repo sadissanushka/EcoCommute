@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { getCachedUser, routingApi } from '../api/client';
 import { User } from '../types';
 import { SharedRouteMap, MapCoordinate, SharedMapMarker } from '../components/SharedRouteMap';
+import { RideCarbonSplitCard, PowertrainType } from '../components/RideCarbonSplitCard';
 import {
   acquireCurrentGpsPosition,
   reverseGeocodeName,
@@ -47,6 +48,7 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
   const [departureDate, setDepartureDate] = useState(() => commutePlan.nextDateIso);
   const [departureTime, setDepartureTime] = useState(() => commutePlan.targetTime24);
   const [availableSeats, setAvailableSeats] = useState(3);
+  const [fuelType, setFuelType] = useState<PowertrainType>('HYBRID');
   const [vehicle, setVehicle] = useState(() => activeUser?.preferences?.defaultVehicle || '');
   const [womenOnly, setWomenOnly] = useState(() => commutePlan.womenOnly);
 
@@ -628,6 +630,13 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
               </span>
             </label>
           </div>
+
+          <RideCarbonSplitCard
+            distanceKm={routeDistanceKm}
+            seats={availableSeats}
+            fuelType={fuelType}
+            onChangeFuelType={setFuelType}
+          />
 
           {/* Action Buttons */}
           <div className="flex items-center justify-end gap-3 pt-1">
