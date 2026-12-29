@@ -277,8 +277,9 @@ export const SharedRouteMap: React.FC<SharedRouteMapProps> = ({
 
   return (
     <div
-      ref={containerRef}
-      className={`w-full ${heightClass} ${roundedClass} overflow-hidden border border-outline-variant/30 bg-surface-container-low`}
-    />
+      className={`ecocommute-map-shell relative z-0 isolate w-full ${heightClass} ${roundedClass} overflow-hidden border border-outline-variant/30 bg-surface-container-low`}
+    >
+      <div ref={containerRef} className="w-full h-full" />
+    </div>
   );
 };

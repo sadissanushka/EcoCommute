@@ -37,6 +37,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
   const [rideStatus, setRideStatus] = useState<string>('scheduled');
   const [followRider, setFollowRider] = useState<boolean>(true);
   const [recenterCount, setRecenterCount] = useState<number>(0);
+  const [mapExpanded, setMapExpanded] = useState<boolean>(false);
 
   // Passenger's own real device GPS location ("You" marker)
   const [geoPermission, setGeoPermission] = useState<'acquiring' | 'granted' | 'denied'>('acquiring');
@@ -209,7 +210,6 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
     };
   }, [propTripId, loadSingleTripContext]);
 
-  // Reverse-geocode rider's real GPS location & compute live road route from rider to destination
   const activeStops = useMemo(
     () =>
       (carpoolDetails?.stops || tripDetails?.stops || []).filter(
@@ -499,11 +499,22 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
   const totalTripChoices =
     uniqueCarpoolOptions.length + myBookings.length + availableTrips.length;
 
+  const etaLabel =
+    etaFromRiderMin !== null
+      ? `ETA ${etaFromRiderMin} min`
+      : carpoolDetails?.timeWindowStart ||
+        (tripDetails?.departAt
+          ? new Date(tripDetails.departAt).toLocaleTimeString([], {
+              hour: '2-digit',
+              minute: '2-digit',
+            })
+          : 'Scheduled');
+
   return (
-    <div className="relative w-full h-[calc(100vh-64px)] overflow-hidden font-sans bg-surface flex flex-col">
-      {/* Top Telematics & Real GPS Status Bar */}
-      <div className="absolute top-2 left-4 right-4 z-20 max-w-lg mx-auto flex flex-col gap-2">
-        <div className="bg-surface/95 backdrop-blur-md p-3 rounded-2xl shadow-md border border-outline-variant/30 flex items-center justify-between gap-2">
+    <div className="w-full max-w-lg mx-auto h-[calc(100dvh-128px)] min-h-[480px] px-3 py-2 flex flex-col gap-2 font-sans bg-surface overflow-hidden">
+      {/* 1. Docked Top Status & Trip Selector Bar (Never overlapped by map) */}
+      <div className="shrink-0 flex flex-col gap-1.5">
+        <div className="bg-surface-container-lowest p-2.5 rounded-2xl shadow-sm border border-outline-variant/30 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <div
               className={`w-3 h-3 rounded-full shrink-0 ${
@@ -516,7 +527,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
             />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-xs font-bold text-on-surface truncate max-w-[195px]">
+                <span className="text-xs font-bold text-on-surface truncate max-w-[190px]">
                   {riderStreetName || displayRouteTitle}
                 </span>
                 <span
@@ -534,7 +545,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
               {sosErrorMsg && (
                 <div className="text-[10px] text-red-600 font-semibold">{sosErrorMsg}</div>
               )}
-              <div className="text-[10px] text-on-surface-variant flex items-center gap-1.5 truncate">
+              <div className="text-[10px] text-on-surface-variant truncate">
                 {vehicleLocation ? (
                   <span className="font-mono">
                     {driverDisplayName.split(' ')[0]}: {vehicleLocation.lat.toFixed(5)},{' '}
@@ -555,7 +566,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
             <select
               value={activeTripId ?? ''}
               onChange={(e) => handleSelectTrip(Number(e.target.value))}
-              className="text-xs font-semibold bg-surface-container-high text-on-surface border border-outline-variant/40 rounded-xl px-2 py-1.5 outline-none cursor-pointer max-w-[135px] truncate shrink-0"
+              className="text-xs font-semibold bg-surface-container-high text-on-surface border border-outline-variant/40 rounded-xl px-2 py-1.5 outline-none cursor-pointer max-w-[130px] truncate shrink-0"
             >
               {uniqueCarpoolOptions.length > 0 && (
                 <optgroup label="My Carpool Rides">
@@ -589,7 +600,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
         </div>
 
         {geoPermission === 'denied' && (
-          <div className="bg-amber-50 p-2.5 rounded-xl border border-amber-300 flex items-center justify-between gap-2 text-xs text-amber-950">
+          <div className="bg-amber-50 px-3 py-2 rounded-xl border border-amber-300 flex items-center justify-between gap-2 text-xs text-amber-950">
             <span>Allow browser Location access to also display your own GPS marker.</span>
             <button
               type="button"
@@ -602,38 +613,32 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
         )}
 
         {telemetry.isDeviated && (
-          <div className="p-3 rounded-2xl bg-error-container text-on-error-container text-xs flex items-center justify-between shadow-md border border-error/30">
-            <div className="flex items-center gap-2">
-              <span className="material-symbols-outlined text-[20px] text-error">warning</span>
-              <div>
-                <span className="font-bold block">Corridor Deviation Detected</span>
-                <span className="text-[10px] opacity-90">
-                  {telemetry.anomalyMessage || `Vehicle is ${telemetry.distanceMeters}m off route`}
-                </span>
-              </div>
+          <div className="px-3 py-2 rounded-xl bg-error-container text-on-error-container text-xs flex items-center justify-between border border-error/30">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="material-symbols-outlined text-[18px] text-error shrink-0">warning</span>
+              <span className="font-bold truncate">
+                {telemetry.anomalyMessage || `Off corridor by ${telemetry.distanceMeters}m`}
+              </span>
             </div>
             <button
               onClick={onOpenSos}
-              className="bg-error text-on-error px-2.5 py-1.5 rounded-xl font-bold text-xs uppercase cursor-pointer"
+              className="bg-error text-on-error px-2.5 py-1 rounded-lg font-bold text-[11px] uppercase cursor-pointer shrink-0"
             >
-              Trigger SOS
+              SOS
             </button>
           </div>
         )}
 
         {sosStatus === 'active' && (
-          <div className="p-3 rounded-2xl bg-error text-on-error text-xs flex items-center justify-between shadow-lg">
-            <div className="flex items-center gap-2">
-              <span className="material-symbols-outlined text-[20px]">e911_emergency</span>
-              <span className="font-bold">Safety Dispatch Alerted · Emergency Team Responding</span>
-            </div>
-            <span className="text-[10px] bg-white/20 px-2 py-0.5 rounded-md font-bold">ACTIVE</span>
+          <div className="px-3 py-2 rounded-xl bg-error text-on-error text-xs flex items-center justify-between">
+            <span className="font-bold">Safety Dispatch Alerted · Emergency Team Responding</span>
+            <span className="text-[10px] bg-white/20 px-2 py-0.5 rounded font-bold">ACTIVE</span>
           </div>
         )}
       </div>
 
-      {/* Main Real Interactive Leaflet Route Map */}
-      <div className="w-full flex-1 relative">
+      {/* 2. Isolated Interactive Map Frame (Expands cleanly without hiding docked details) */}
+      <div className="flex-1 min-h-[210px] relative rounded-2xl overflow-hidden">
         <SharedRouteMap
           routePolyline={routePolyline}
           markers={mapMarkers}
@@ -646,30 +651,71 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
           followLiveLocation={followRider}
           recenterTrigger={recenterCount}
           heightClass="h-full"
-          roundedClass="rounded-none"
+          roundedClass="rounded-2xl"
         />
 
-        {/* Map Recenter Controls */}
-        {vehicleLocation && (
-          <div className="absolute bottom-48 right-4 z-20 flex gap-2">
+        {/* Map Corner Controls (z-10 sits safely above isolated z-0 map) */}
+        <div className="absolute top-2.5 right-2.5 z-10 flex flex-col gap-1.5">
+          <button
+            type="button"
+            onClick={() => setMapExpanded((v) => !v)}
+            className="px-2.5 py-1.5 rounded-xl bg-white/95 text-slate-900 border border-slate-200 shadow-md text-[11px] font-bold cursor-pointer flex items-center gap-1"
+            title={mapExpanded ? 'Show full ride details card' : 'Expand map view'}
+          >
+            <span className="material-symbols-outlined text-[16px] text-primary">
+              {mapExpanded ? 'expand_less' : 'open_in_full'}
+            </span>
+            <span>{mapExpanded ? 'Show Details' : 'Larger Map'}</span>
+          </button>
+
+          {vehicleLocation && (
             <button
               type="button"
               onClick={() => {
                 setFollowRider(true);
                 setRecenterCount((c) => c + 1);
               }}
-              className="px-3 py-1.5 rounded-xl bg-white text-slate-900 border border-slate-200 shadow-md text-xs font-bold cursor-pointer flex items-center gap-1"
+              className="px-2.5 py-1.5 rounded-xl bg-white/95 text-slate-900 border border-slate-200 shadow-md text-[11px] font-bold cursor-pointer flex items-center gap-1"
             >
               <span className="material-symbols-outlined text-[15px] text-sky-700">my_location</span>
-              <span>Center on Rider</span>
+              <span>Center Rider</span>
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
-      {/* Floating Bottom Telematics Sheet */}
-      <div className="absolute bottom-4 left-4 right-4 z-20 max-w-lg mx-auto">
-        <div className="bg-surface/95 backdrop-blur-md p-4 rounded-2xl shadow-xl border border-outline-variant/30 flex flex-col gap-3">
+      {/* 3. Docked Bottom Telematics Details (Full Card OR Compact Always-Visible Bar when map is expanded) */}
+      {mapExpanded ? (
+        <div className="shrink-0 bg-surface-container-lowest px-3 py-2.5 rounded-2xl shadow-sm border border-outline-variant/30 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-on-surface truncate">
+              {driverDisplayName} · {vehicleDisplay}
+            </div>
+            <div className="text-[11px] text-on-surface-variant font-mono">
+              {telemetry.speedKmh} km/h · {distFromRiderKm !== null ? `${distFromRiderKm} km · ` : ''}
+              {etaLabel}
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMapExpanded(false)}
+              className="px-2.5 py-1.5 rounded-xl bg-surface-container-high text-on-surface text-xs font-bold cursor-pointer"
+            >
+              Details
+            </button>
+            <button
+              type="button"
+              onClick={handleTriggerSos}
+              disabled={sosStatus === 'sending'}
+              className="px-2.5 py-1.5 rounded-xl bg-error text-on-error text-xs font-bold cursor-pointer"
+            >
+              SOS
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="shrink-0 bg-surface-container-lowest p-3.5 rounded-2xl shadow-sm border border-outline-variant/30 flex flex-col gap-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 flex-wrap">
@@ -684,24 +730,14 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
                   </span>
                 )}
               </div>
-              <h3 className="text-base font-bold text-on-surface mt-0.5 truncate">
+              <h3 className="text-sm font-bold text-on-surface mt-0.5 truncate">
                 {driverDisplayName} · {vehicleDisplay}
               </h3>
             </div>
 
             <div className="flex items-center gap-1 bg-surface-container-high px-2.5 py-1 rounded-xl text-xs font-semibold text-on-surface shrink-0">
               <span className="material-symbols-outlined text-[15px] text-primary">schedule</span>
-              <span>
-                {etaFromRiderMin !== null
-                  ? `ETA ${etaFromRiderMin} min`
-                  : carpoolDetails?.timeWindowStart ||
-                    (tripDetails?.departAt
-                      ? new Date(tripDetails.departAt).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })
-                      : 'Scheduled')}
-              </span>
+              <span>{etaLabel}</span>
             </div>
           </div>
 
@@ -736,15 +772,15 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
             <button
               onClick={handleTriggerSos}
               disabled={sosStatus === 'sending'}
-              className="flex-1 py-2.5 rounded-xl bg-error-container text-on-error-container font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm hover:brightness-95 active:scale-95 transition-all cursor-pointer disabled:opacity-50"
+              className="flex-1 py-2 rounded-xl bg-error-container text-on-error-container font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm hover:brightness-95 cursor-pointer disabled:opacity-50"
             >
-              <span className="material-symbols-outlined text-[18px]">emergency</span>
+              <span className="material-symbols-outlined text-[17px]">emergency</span>
               <span>{sosStatus === 'sending' ? 'Dispatching...' : 'Emergency SOS'}</span>
             </button>
 
             <button
               onClick={() => setShowDriverModal(true)}
-              className="px-4 py-2.5 rounded-xl bg-surface-container-high text-on-surface font-semibold text-xs flex items-center justify-center gap-1.5 hover:bg-surface-container-highest transition-colors cursor-pointer"
+              className="px-3.5 py-2 rounded-xl bg-surface-container-high text-on-surface font-semibold text-xs flex items-center justify-center gap-1.5 hover:bg-surface-container-highest transition-colors cursor-pointer"
             >
               <span className="material-symbols-outlined text-[16px]">badge</span>
               <span>{isCarpool ? 'Ride Info' : 'Driver Info'}</span>
@@ -753,7 +789,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
             {!activeBooking && !activeCarpoolMatch && onNavigateToBooking && (
               <button
                 onClick={onNavigateToBooking}
-                className="px-3 py-2.5 rounded-xl bg-primary/10 text-primary font-bold text-xs flex items-center justify-center gap-1 hover:bg-primary/20 transition-colors cursor-pointer"
+                className="px-3 py-2 rounded-xl bg-primary/10 text-primary font-bold text-xs flex items-center justify-center gap-1 hover:bg-primary/20 transition-colors cursor-pointer"
               >
                 <span className="material-symbols-outlined text-[16px]">add_circle</span>
                 <span>Book</span>
@@ -761,10 +797,10 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
             )}
           </div>
         </div>
-      </div>
+      )}
 
       {showDriverModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[100] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-surface rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-outline-variant/30 flex flex-col gap-4">
             <div className="flex items-center justify-between border-b border-outline-variant/20 pb-3">
               <div className="flex items-center gap-2">

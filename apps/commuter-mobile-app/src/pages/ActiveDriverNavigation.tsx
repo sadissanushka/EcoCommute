@@ -34,6 +34,7 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
   const [routePolyline, setRoutePolyline] = useState<MapCoordinate[]>([]);
   const [remainingDistKm, setRemainingDistKm] = useState<number | null>(null);
   const [remainingEtaMin, setRemainingEtaMin] = useState<number | null>(null);
+  const [mapExpanded, setMapExpanded] = useState<boolean>(false);
 
   const [currentPos, setCurrentPos] = useState<{
     lat: number;
@@ -113,7 +114,6 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
     [tripId]
   );
 
-  // 1. Load trip metadata & initial planned road-network corridor
   useEffect(() => {
     if (!tripId) return;
     let cancelled = false;
@@ -178,11 +178,10 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
     };
   }, [tripId]);
 
-  // 2. Dynamically compute real OSM road route from Driver's ACTUAL live GPS position -> Destination
+  // Dynamically compute real OSM road route from Driver's ACTUAL live GPS position -> Destination
   useEffect(() => {
     if (!currentPos || stopsList.length === 0) return;
 
-    // Only recompute road route when driver moves > 75m from previous routed origin
     if (
       lastRoutedPosRef.current &&
       haversineMeters(lastRoutedPosRef.current, currentPos) < 75
@@ -226,7 +225,6 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
     };
   }, [currentPos?.lat, currentPos?.lng, stopsList]);
 
-  // 3. Reverse-geocode Driver's actual GPS coordinates into real street/suburb name
   useEffect(() => {
     if (!currentPos) return;
     if (
@@ -245,7 +243,6 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
     };
   }, [currentPos?.lat, currentPos?.lng]);
 
-  // 4. Connect to Safety WebSocket room & stream ONLY real GPS fixes
   useEffect(() => {
     if (!tripId) return;
     let cancelled = false;
@@ -292,7 +289,6 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
 
     connectTelemetry().catch(() => setWsActive(false));
 
-    // Keep live room participants updated with the driver's real stationary/moving GPS fix
     const heartbeat = setInterval(() => {
       if (latestRealGeoRef.current) {
         publishLatestRealLocation();
@@ -308,7 +304,6 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
     };
   }, [tripId, publishLatestRealLocation, broadcastStatusOverWs]);
 
-  // 5. Watch ONLY Real Device Geolocation
   useEffect(() => {
     setGpsStatus('acquiring');
     setGeoNotice('Acquiring real device GPS position...');
@@ -412,13 +407,13 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
   }
 
   return (
-    <div className="relative w-full h-[calc(100vh-64px)] overflow-hidden font-sans bg-slate-50 flex flex-col">
-      {/* Top Real GPS Navigation Card */}
-      <div className="absolute top-3 left-4 right-4 z-30 max-w-md mx-auto flex flex-col gap-2">
-        <div className="bg-slate-900 text-white rounded-2xl p-3.5 flex items-center justify-between gap-3 border border-slate-700 shadow-lg">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-emerald-600 flex items-center justify-center shrink-0">
-              <span className="material-symbols-outlined text-[22px] text-white">my_location</span>
+    <div className="w-full max-w-lg mx-auto h-[calc(100dvh-128px)] min-h-[480px] px-3 py-2 flex flex-col gap-2 font-sans bg-surface overflow-hidden">
+      {/* 1. Docked Top Real GPS Banner (Never overlapped by map) */}
+      <div className="shrink-0 flex flex-col gap-1.5">
+        <div className="bg-slate-900 text-white rounded-2xl p-3 flex items-center justify-between gap-3 border border-slate-700 shadow-sm">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-emerald-600 flex items-center justify-center shrink-0">
+              <span className="material-symbols-outlined text-[20px] text-white">my_location</span>
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
@@ -436,9 +431,7 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
                 </span>
               </div>
               <p className="text-xs font-bold leading-tight truncate mt-0.5">
-                {currentStreetName
-                  ? currentStreetName
-                  : `${originLabel} → ${destLabel}`}
+                {currentStreetName ? currentStreetName : `${originLabel} → ${destLabel}`}
               </p>
               <p className="text-[10px] font-mono text-slate-300 truncate mt-0.5">{geoNotice}</p>
             </div>
@@ -455,17 +448,12 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
         </div>
 
         {(gpsStatus === 'denied' || gpsStatus === 'error') && (
-          <div className="bg-amber-50 border border-amber-300 text-amber-950 rounded-2xl p-3 shadow-md flex items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="material-symbols-outlined text-amber-700 text-[20px] shrink-0">
-                location_disabled
-              </span>
-              <span className="font-medium leading-snug">{geoNotice}</span>
-            </div>
+          <div className="bg-amber-50 border border-amber-300 text-amber-950 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs">
+            <span className="font-medium leading-snug">{geoNotice}</span>
             <button
               type="button"
               onClick={() => setRestartWatchKey((k) => k + 1)}
-              className="px-3 py-1.5 rounded-xl bg-amber-700 text-white font-bold text-xs shrink-0 cursor-pointer"
+              className="px-2.5 py-1 rounded-lg bg-amber-700 text-white font-bold text-[11px] shrink-0 cursor-pointer"
             >
               Enable GPS
             </button>
@@ -473,47 +461,8 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
         )}
       </div>
 
-      {/* Floating Real Speed Indicator */}
-      <div className="absolute left-4 top-28 z-20 flex flex-col items-start gap-2">
-        <div className="bg-white rounded-xl px-3 py-1.5 flex flex-col items-center text-center border border-slate-200 shadow-sm">
-          <span className="text-2xl font-bold text-slate-900 leading-none font-mono">{speedKmh}</span>
-          <span className="text-[9px] uppercase font-bold text-slate-600 tracking-wider mt-0.5">
-            KM/H
-          </span>
-        </div>
-      </div>
-
-      {/* Floating Right Map Controls: Recenter on Real GPS & QR Scanner */}
-      <div className="absolute right-4 top-28 z-20 flex flex-col gap-2">
-        <button
-          type="button"
-          onClick={() => {
-            if (currentPos) {
-              setRecenterCount((c) => c + 1);
-            } else {
-              setRestartWatchKey((k) => k + 1);
-            }
-          }}
-          className="w-10 h-10 rounded-xl bg-white text-sky-700 border border-slate-200 flex items-center justify-center cursor-pointer shadow-sm"
-          title="Center map on my real GPS location"
-        >
-          <span className="material-symbols-outlined text-[20px]">my_location</span>
-        </button>
-
-        {!isCarpool && onScanPassClick && (
-          <button
-            type="button"
-            onClick={onScanPassClick}
-            className="w-10 h-10 rounded-xl bg-green-700 text-white flex items-center justify-center cursor-pointer shadow-sm"
-            title="Scan Passenger"
-          >
-            <span className="material-symbols-outlined text-[20px]">qr_code_scanner</span>
-          </button>
-        )}
-      </div>
-
-      {/* Main Map View — Renders real GPS dot + accuracy circle & real street route from current GPS */}
-      <div className="w-full flex-1 relative">
+      {/* 2. Isolated Interactive Map Frame */}
+      <div className="flex-1 min-h-[210px] relative rounded-2xl overflow-hidden">
         <SharedRouteMap
           routePolyline={routePolyline}
           markers={mapMarkers}
@@ -531,13 +480,89 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
           followLiveLocation={Boolean(currentPos)}
           recenterTrigger={recenterCount}
           heightClass="h-full"
-          roundedClass="rounded-none"
+          roundedClass="rounded-2xl"
         />
+
+        {/* Top-left Speedometer inside Map */}
+        <div className="absolute left-2.5 top-2.5 z-10 bg-white/95 rounded-xl px-2.5 py-1.5 flex flex-col items-center text-center border border-slate-200 shadow-md">
+          <span className="text-xl font-bold text-slate-900 leading-none font-mono">{speedKmh}</span>
+          <span className="text-[9px] uppercase font-bold text-slate-600 tracking-wider mt-0.5">
+            KM/H
+          </span>
+        </div>
+
+        {/* Top-right Map Controls */}
+        <div className="absolute right-2.5 top-2.5 z-10 flex flex-col gap-1.5 items-end">
+          <button
+            type="button"
+            onClick={() => setMapExpanded((v) => !v)}
+            className="px-2.5 py-1.5 rounded-xl bg-white/95 text-slate-900 border border-slate-200 shadow-md text-[11px] font-bold cursor-pointer flex items-center gap-1"
+          >
+            <span className="material-symbols-outlined text-[16px] text-primary">
+              {mapExpanded ? 'expand_less' : 'open_in_full'}
+            </span>
+            <span>{mapExpanded ? 'Show Details' : 'Larger Map'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (currentPos) {
+                setRecenterCount((c) => c + 1);
+              } else {
+                setRestartWatchKey((k) => k + 1);
+              }
+            }}
+            className="w-9 h-9 rounded-xl bg-white/95 text-sky-700 border border-slate-200 flex items-center justify-center cursor-pointer shadow-md"
+            title="Center map on my real GPS location"
+          >
+            <span className="material-symbols-outlined text-[19px]">my_location</span>
+          </button>
+
+          {!isCarpool && onScanPassClick && (
+            <button
+              type="button"
+              onClick={onScanPassClick}
+              className="w-9 h-9 rounded-xl bg-green-700 text-white flex items-center justify-center cursor-pointer shadow-md"
+              title="Scan Passenger"
+            >
+              <span className="material-symbols-outlined text-[19px]">qr_code_scanner</span>
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Floating Bottom Navigation Info Sheet */}
-      <div className="absolute bottom-4 left-4 right-4 z-20 max-w-md mx-auto">
-        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xl flex flex-col gap-3">
+      {/* 3. Docked Bottom Navigation Info Sheet (Full Card OR Compact Always-Visible Bar) */}
+      {mapExpanded ? (
+        <div className="shrink-0 bg-white px-3 py-2.5 rounded-2xl border border-slate-200 shadow-sm flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-slate-900 truncate">To: {destLabel}</div>
+            <div className="text-[11px] text-slate-600 font-mono">
+              {remainingDistKm !== null ? `${remainingDistKm} km · ` : ''}
+              {remainingEtaMin !== null ? `${remainingEtaMin} min · ` : ''}
+              {currentPos ? `±${currentPos.accuracy}m` : 'GPS pending'}
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMapExpanded(false)}
+              className="px-2.5 py-1.5 rounded-xl bg-slate-100 text-slate-900 text-xs font-bold cursor-pointer"
+            >
+              Details
+            </button>
+            <button
+              type="button"
+              disabled={completing}
+              onClick={handleCompleteRide}
+              className="px-3 py-1.5 rounded-xl bg-green-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+            >
+              {completing ? '...' : 'Complete'}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="shrink-0 bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm flex flex-col gap-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <span className="text-[10px] text-green-700 font-bold uppercase tracking-wider">
@@ -545,7 +570,7 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
                   ? `Heading to Destination (${carpoolTrip?.passengers.length || 0} Matched)`
                   : 'Destination'}
               </span>
-              <h3 className="text-base font-bold text-slate-900 mt-0.5 truncate">{destLabel}</h3>
+              <h3 className="text-sm font-bold text-slate-900 mt-0.5 truncate">{destLabel}</h3>
             </div>
             <div className="bg-green-50 text-green-800 border border-green-200 px-2.5 py-1 rounded-xl text-xs font-bold shrink-0">
               {remainingEtaMin !== null ? `${remainingEtaMin} min` : tripStatus.replace('_', ' ')}
@@ -578,7 +603,7 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
               <button
                 type="button"
                 onClick={onScanPassClick}
-                className="flex-1 py-2.5 rounded-xl bg-slate-100 text-slate-900 font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                className="flex-1 py-2 rounded-xl bg-slate-100 text-slate-900 font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <span className="material-symbols-outlined text-[16px]">qr_code_scanner</span>
                 <span>Scan Rider</span>
@@ -588,14 +613,14 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
               type="button"
               disabled={completing}
               onClick={handleCompleteRide}
-              className="flex-1 py-2.5 rounded-xl bg-green-700 hover:bg-green-800 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="flex-1 py-2 rounded-xl bg-green-700 hover:bg-green-800 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <span className="material-symbols-outlined text-[16px]">flag</span>
               <span>{completing ? 'Completing...' : 'Complete Ride'}</span>
             </button>
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

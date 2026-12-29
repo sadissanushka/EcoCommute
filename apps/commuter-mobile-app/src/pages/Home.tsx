@@ -416,9 +416,9 @@ export const Home: React.FC<HomeProps> = ({
       <button
         type="button"
         onClick={() => onNavigateToTracking(targetTripId)}
-        className="w-full text-left rounded-2xl overflow-hidden shadow-sm border border-outline-variant/25 cursor-pointer bg-surface-container-lowest hover:border-primary/40 transition-colors"
+        className="relative z-0 isolate w-full text-left rounded-2xl overflow-hidden shadow-sm border border-outline-variant/25 cursor-pointer bg-surface-container-lowest hover:border-primary/40 transition-colors"
       >
-        <div className="relative h-44 w-full pointer-events-none">
+        <div className="relative z-0 isolate h-44 w-full overflow-hidden pointer-events-none">
           <SharedRouteMap
             routePolyline={corridorPath}
             markers={
@@ -442,6 +442,7 @@ export const Home: React.FC<HomeProps> = ({
                 : []
             }
             heightClass="h-44"
+            roundedClass="rounded-none"
           />
         </div>
         <div className="px-3.5 py-2.5 bg-surface-container-lowest border-t border-outline-variant/20 flex items-center justify-between gap-2">

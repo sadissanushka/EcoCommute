@@ -368,7 +368,11 @@ export const App: React.FC = () => {
       </header>
 
       {/* Main Page Body */}
-      <div className="pt-16 pb-20 flex-1 flex flex-col">
+      <div
+        className={`pt-16 ${
+          viewMode === 'tracking' || viewMode === 'driver-nav' ? 'pb-16' : 'pb-20'
+        } flex-1 flex flex-col`}
+      >
         {viewMode === 'home' && (
           <Home
             user={currentUser}
