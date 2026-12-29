@@ -5,6 +5,62 @@
 
 -- >>> UP >>>
 
+-- 0. Ensure routing-engine PostGIS tables exist when running versioned migrations on a clean DB (e.g. CI)
+CREATE TABLE IF NOT EXISTS public.road_nodes (
+  id BIGINT PRIMARY KEY,
+  geom GEOMETRY(Point, 4326) NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_road_nodes_geom ON public.road_nodes USING GIST(geom);
+
+CREATE TABLE IF NOT EXISTS public.road_edges (
+  id BIGSERIAL PRIMARY KEY,
+  source BIGINT NOT NULL REFERENCES public.road_nodes(id) ON DELETE CASCADE,
+  target BIGINT NOT NULL REFERENCES public.road_nodes(id) ON DELETE CASCADE,
+  distance_m FLOAT NOT NULL,
+  speed_kmh FLOAT NOT NULL DEFAULT 40.0,
+  is_oneway BOOLEAN NOT NULL DEFAULT false,
+  geom GEOMETRY(LineString, 4326) NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_road_edges_source ON public.road_edges(source);
+CREATE INDEX IF NOT EXISTS idx_road_edges_target ON public.road_edges(target);
+CREATE INDEX IF NOT EXISTS idx_road_edges_geom ON public.road_edges USING GIST(geom);
+
+CREATE TABLE IF NOT EXISTS public.ride_offers (
+  id BIGSERIAL PRIMARY KEY,
+  user_id BIGINT NOT NULL,
+  origin GEOMETRY(Point, 4326) NOT NULL,
+  destination GEOMETRY(Point, 4326) NOT NULL,
+  time_window_start TIMESTAMPTZ,
+  time_window_end TIMESTAMPTZ,
+  recurring BOOLEAN DEFAULT false,
+  women_only BOOLEAN DEFAULT false,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_ride_offers_origin ON public.ride_offers USING GIST(origin);
+CREATE INDEX IF NOT EXISTS idx_ride_offers_destination ON public.ride_offers USING GIST(destination);
+
+CREATE TABLE IF NOT EXISTS public.ride_requests (
+  id BIGSERIAL PRIMARY KEY,
+  user_id BIGINT NOT NULL,
+  origin GEOMETRY(Point, 4326) NOT NULL,
+  destination GEOMETRY(Point, 4326) NOT NULL,
+  time_window_start TIMESTAMPTZ,
+  time_window_end TIMESTAMPTZ,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_ride_requests_origin ON public.ride_requests USING GIST(origin);
+CREATE INDEX IF NOT EXISTS idx_ride_requests_destination ON public.ride_requests USING GIST(destination);
+
+CREATE TABLE IF NOT EXISTS public.matches (
+  id BIGSERIAL PRIMARY KEY,
+  offer_id BIGINT REFERENCES public.ride_offers(id) ON DELETE CASCADE,
+  request_id BIGINT REFERENCES public.ride_requests(id) ON DELETE CASCADE,
+  overlap_pct FLOAT,
+  detour_added_m FLOAT,
+  status TEXT DEFAULT 'proposed',
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
 -- 1. Enrich ride_offers with carpool metadata and linked core.trips ID
 ALTER TABLE public.ride_offers
   ADD COLUMN IF NOT EXISTS user_name TEXT,
