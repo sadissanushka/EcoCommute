@@ -8,18 +8,29 @@ import {
   searchRealPlaces,
   PlaceOption,
 } from '../utils/geolocation';
+import {
+  isValidCoord,
+  resolveActiveCommutePlan,
+  to24HourTime,
+} from '../utils/commutePreferences';
 
 interface RideMatchingProps {
   user: User | null;
   onStartCarpoolRide?: (tripId: number) => void;
   onTrackCarpoolRide?: (tripId: number) => void;
+  onNavigateToPreferences?: () => void;
 }
 
 export const RideMatching: React.FC<RideMatchingProps> = ({
   user,
   onStartCarpoolRide,
   onTrackCarpoolRide,
+  onNavigateToPreferences,
 }) => {
+  const commutePlan = useMemo(
+    () => resolveActiveCommutePlan(user?.preferences),
+    [user?.preferences]
+  );
   const [activeTab, setActiveTab] = useState<'find' | 'offer' | 'my-rides'>('find');
 
   // Real GPS / Searched / Map-Picked Origin & Destination (no hardcoded demo presets!)
@@ -27,17 +38,23 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
   const [originCoord, setOriginCoord] = useState<{ lat: number; lng: number } | null>(null);
   const [originResults, setOriginResults] = useState<PlaceOption[]>([]);
 
-  const [destQuery, setDestQuery] = useState('');
-  const [destCoord, setDestCoord] = useState<{ lat: number; lng: number } | null>(null);
+  const [destQuery, setDestQuery] = useState(() => commutePlan.destinationName || '');
+  const [destCoord, setDestCoord] = useState<{ lat: number; lng: number } | null>(() =>
+    commutePlan.destinationCoord
+  );
   const [destResults, setDestResults] = useState<PlaceOption[]>([]);
 
   const [mapPickTarget, setMapPickTarget] = useState<'origin' | 'destination'>('destination');
   const [locatingField, setLocatingField] = useState<'origin' | 'destination' | null>(null);
 
-  const [timeWindow, setTimeWindow] = useState('08:15');
-  const [vehicleInput, setVehicleInput] = useState('');
-  const [recurring, setRecurring] = useState(true);
-  const [womenOnly, setWomenOnly] = useState(false);
+  const [timeWindow, setTimeWindow] = useState(() => commutePlan.targetTime24);
+  const [vehicleInput, setVehicleInput] = useState(
+    () => user?.preferences?.defaultVehicle || ''
+  );
+  const [recurring, setRecurring] = useState(
+    () => (user?.preferences?.commuteDays?.length ?? 5) > 0
+  );
+  const [womenOnly, setWomenOnly] = useState(() => commutePlan.womenOnly);
   const [seats, setSeats] = useState(1);
 
   const [submitting, setSubmitting] = useState(false);
@@ -74,7 +91,56 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
     };
   }, [refreshCarpoolState]);
 
-  // Automatically read the user's real live GPS location for Pickup on mount if available
+  // Sync saved preferences when user profile finishes hydrating from /auth/me
+  useEffect(() => {
+    if (!user?.preferences) return;
+    setTimeWindow((prev) => (prev === '08:15' || prev === '08:00' ? commutePlan.targetTime24 : prev));
+    if (user.preferences.womenOnly !== undefined) {
+      setWomenOnly(Boolean(user.preferences.womenOnly));
+    }
+    if (user.preferences.defaultVehicle && !vehicleInput) {
+      setVehicleInput(user.preferences.defaultVehicle);
+    }
+    if (!destCoord && commutePlan.destinationCoord) {
+      setDestCoord(commutePlan.destinationCoord);
+      setDestQuery(commutePlan.destinationName);
+    }
+  }, [user?.preferences]);
+
+  const applySavedDirection = (dir: 'to_office' | 'to_home') => {
+    const hCoord = isValidCoord(user?.preferences?.homeCoord) ? user!.preferences!.homeCoord! : null;
+    const hName = user?.preferences?.homeAddress || '';
+    const wCoord = isValidCoord(user?.preferences?.officeCoord)
+      ? user!.preferences!.officeCoord!
+      : null;
+    const wName = user?.preferences?.officeAddress || user?.preferences?.workHub || '';
+
+    if (dir === 'to_office') {
+      if (hCoord || hName) {
+        setOriginCoord(hCoord);
+        setOriginQuery(hName);
+      }
+      if (wCoord || wName) {
+        setDestCoord(wCoord);
+        setDestQuery(wName);
+      }
+      setTimeWindow(to24HourTime(user?.preferences?.morningTime, '08:00'));
+    } else {
+      if (wCoord || wName) {
+        setOriginCoord(wCoord);
+        setOriginQuery(wName);
+      }
+      if (hCoord || hName) {
+        setDestCoord(hCoord);
+        setDestQuery(hName);
+      }
+      setTimeWindow(to24HourTime(user?.preferences?.eveningTime, '17:30'));
+    }
+    setOriginResults([]);
+    setDestResults([]);
+  };
+
+  // Automatically read the user's real live GPS location for Pickup on mount if available (or fall back to user's own saved GPS pin)
   useEffect(() => {
     let active = true;
     setLocatingField('origin');
@@ -86,7 +152,10 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
         if (active) setOriginQuery(label);
       })
       .catch(() => {
-        // User can tap Use My GPS, type an address, or tap on the map
+        if (active && commutePlan.originCoord) {
+          setOriginCoord(commutePlan.originCoord);
+          setOriginQuery(commutePlan.originName);
+        }
       })
       .finally(() => {
         if (active) setLocatingField(null);
@@ -553,6 +622,44 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
         {/* Find / Offer Form using Real GPS + Real Place Search + Map Tap */}
         {activeTab !== 'my-rides' && (
           <form onSubmit={handleSubmit} className="space-y-3 text-xs pt-1">
+            {/* Saved Daily Route Quick-Fill Strip */}
+            <div className="flex items-center justify-between gap-1.5 flex-wrap bg-surface-container-low px-2.5 py-2 rounded-xl border border-outline-variant/25">
+              {commutePlan.hasHome || commutePlan.hasOffice ? (
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[10px] font-bold uppercase text-on-surface-variant">
+                    Saved Route:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => applySavedDirection('to_office')}
+                    className="px-2 py-0.5 rounded-full bg-primary/10 text-primary font-bold text-[11px] hover:bg-primary/20 cursor-pointer"
+                  >
+                    Home → Office
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applySavedDirection('to_home')}
+                    className="px-2 py-0.5 rounded-full bg-secondary/10 text-secondary font-bold text-[11px] hover:bg-secondary/20 cursor-pointer"
+                  >
+                    Office → Home
+                  </button>
+                </div>
+              ) : (
+                <span className="text-[11px] text-on-surface-variant">
+                  Save Home &amp; Office in Commute Preferences for 1-tap fill
+                </span>
+              )}
+              {onNavigateToPreferences && (
+                <button
+                  type="button"
+                  onClick={onNavigateToPreferences}
+                  className="text-[11px] font-semibold text-secondary hover:underline cursor-pointer"
+                >
+                  {commutePlan.hasSavedRoute ? 'Edit Prefs' : 'Configure'}
+                </button>
+              )}
+            </div>
+
             {/* Pickup Origin */}
             <div className="relative">
               <div className="flex items-center justify-between mb-1">
