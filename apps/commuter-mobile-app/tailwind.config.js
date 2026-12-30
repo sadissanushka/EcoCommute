@@ -56,6 +56,8 @@ export default {
       fontFamily: {
         sans: ["Inter", "sans-serif"],
         inter: ["Inter", "sans-serif"],
+        display: ['"Plus Jakarta Sans"', "Inter", "sans-serif"],
+        mono: ['"JetBrains Mono"', "ui-monospace", "SFMono-Regular", "monospace"],
       },
       spacing: {
         "xs": "4px",

@@ -1,36 +1,71 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { bookingApi, safetyApi, getCachedUser } from '../api/client';
-import { ShuttleTrip, MyBooking } from '../types';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import {
+  bookingApi,
+  routingApi,
+  safetyApi,
+  CarpoolTripDetails,
+  RideMatchItem,
+} from '../api/client';
+import { ShuttleTrip, MyBooking, User } from '../types';
 import { SharedRouteMap, MapCoordinate, SharedMapMarker } from '../components/SharedRouteMap';
+import {
+  startReliableGpsWatch,
+  reverseGeocodeName,
+  haversineMeters,
+} from '../utils/geolocation';
+import { resolveActiveCommutePlan } from '../utils/commutePreferences';
 
 interface LiveTrackingProps {
+  user?: User | null;
   tripId?: number;
-  onOpenSos: () => void;
+  tripKind?: 'shuttle' | 'carpool';
+  onOpenSos: (safetyTripId?: number) => void;
   onBack: () => void;
   onNavigateToBooking?: () => void;
+  onNavigateToPreferences?: () => void;
 }
 
 export const LiveTracking: React.FC<LiveTrackingProps> = ({
+  user,
   tripId: propTripId,
+  tripKind,
   onOpenSos,
-  onBack,
   onNavigateToBooking,
+  onNavigateToPreferences,
 }) => {
+  const commutePlan = useMemo(
+    () => resolveActiveCommutePlan(user?.preferences),
+    [user?.preferences]
+  );
+  const proximityAlertsEnabled = commutePlan.proximityAlerts;
+  const proximityRadiusM = commutePlan.proximityRadiusM;
+  const tripUpdatesEnabled = user?.preferences?.notifications?.tripUpdates ?? true;
   const [activeTripId, setActiveTripId] = useState<number | null>(propTripId ?? null);
   const [safetyTripId, setSafetyTripId] = useState<number>();
   const [myBookings, setMyBookings] = useState<MyBooking[]>([]);
+  const [myCarpoolMatches, setMyCarpoolMatches] = useState<RideMatchItem[]>([]);
   const [tripDetails, setTripDetails] = useState<ShuttleTrip | null>(null);
+  const [carpoolDetails, setCarpoolDetails] = useState<CarpoolTripDetails | null>(null);
   const [availableTrips, setAvailableTrips] = useState<ShuttleTrip[]>([]);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [rideStatus, setRideStatus] = useState<string>('scheduled');
+  const [followRider, setFollowRider] = useState<boolean>(true);
+  const [recenterCount, setRecenterCount] = useState<number>(0);
+  const [mapExpanded, setMapExpanded] = useState<boolean>(false);
 
-  // Geolocation state
-  const [geoPermission, setGeoPermission] = useState<'prompt' | 'granted' | 'denied' | 'unsupported'>(
-    'prompt'
-  );
+  // Passenger's own real device GPS location ("You" marker)
+  const [geoPermission, setGeoPermission] = useState<'acquiring' | 'granted' | 'denied'>('acquiring');
   const [userLocation, setUserLocation] = useState<
-    (MapCoordinate & { speed?: number; heading?: number; accuracy?: number }) | null
+    (MapCoordinate & { accuracy?: number }) | null
   >(null);
-  const [vehicleLocation, setVehicleLocation] = useState<MapCoordinate | null>(null);
+  const [retryUserGpsKey, setRetryUserGpsKey] = useState<number>(0);
+
+  // Rider / Driver real GPS location received over Safety WebSocket
+  const [vehicleLocation, setVehicleLocation] = useState<
+    (MapCoordinate & { heading?: number; accuracy?: number; updatedAt?: string }) | null
+  >(null);
+  const [riderStreetName, setRiderStreetName] = useState<string>('');
+  const [etaFromRiderMin, setEtaFromRiderMin] = useState<number | null>(null);
+  const [distFromRiderKm, setDistFromRiderKm] = useState<number | null>(null);
   const [smoothCorridor, setSmoothCorridor] = useState<MapCoordinate[]>([]);
 
   // Telematics & WebSocket state
@@ -51,250 +86,223 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
   const [showDriverModal, setShowDriverModal] = useState<boolean>(false);
   const [sosStatus, setSosStatus] = useState<'idle' | 'sending' | 'active' | 'error'>('idle');
   const [sosErrorMsg, setSosErrorMsg] = useState<string | null>(null);
+  const [proximityDismissed, setProximityDismissed] = useState<boolean>(false);
+  const [tripUpdateToast, setTripUpdateToast] = useState<string | null>(null);
+  const [notifPerm, setNotifPerm] = useState<string>(() =>
+    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
+  );
 
   const wsRef = useRef<WebSocket | null>(null);
-  const geoWatchIdRef = useRef<number | null>(null);
   const keepaliveTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const lastGeocodedRiderRef = useRef<MapCoordinate | null>(null);
+  const lastRoutedRiderRef = useRef<MapCoordinate | null>(null);
+  const notifiedProximityTripRef = useRef<number | null>(null);
 
-  // Check initial browser Geolocation permission status
+  // Watch passenger's own real GPS for the "You" marker
   useEffect(() => {
-    if (!('geolocation' in navigator)) {
-      setGeoPermission('unsupported');
-      return;
+    const stop = startReliableGpsWatch(
+      (fix) => {
+        setGeoPermission('granted');
+        setUserLocation({
+          lat: fix.lat,
+          lng: fix.lng,
+          accuracy: fix.accuracyM,
+        });
+      },
+      (err) => {
+        if (err.denied) {
+          setGeoPermission('denied');
+        }
+      }
+    );
+    return () => stop();
+  }, [retryUserGpsKey]);
+
+  const loadSingleTripContext = useCallback(async (targetId: number, kind?: 'shuttle' | 'carpool') => {
+    setSafetyTripId(undefined);
+    const [cp, sh] = await Promise.all([
+      kind === 'shuttle' ? Promise.resolve(null) : routingApi.getCarpoolTrip(targetId).catch(() => null),
+      bookingApi.getTripDetails(targetId).catch(() => null),
+    ]);
+
+    const resolved = cp ? targetId : await safetyApi.shuttleTrip(targetId);
+    const [corridor, latestSnap] = await Promise.all([
+      safetyApi.getCorridor(resolved, 'core'), safetyApi.getLatestTelemetry(resolved),
+    ]);
+    setSafetyTripId(resolved);
+    if (cp) {
+      setCarpoolDetails(cp);
+      setTripDetails(null);
+      setRideStatus(latestSnap?.status || cp.status || 'scheduled');
+      const poly =
+        corridor.length >= 2
+          ? corridor
+          : cp.plannedPath && cp.plannedPath.length >= 2
+            ? cp.plannedPath
+            : cp.stops.map((s) => ({ lat: s.lat, lng: s.lng }));
+      setSmoothCorridor(poly);
+    } else if (sh) {
+      setTripDetails(sh);
+      setCarpoolDetails(null);
+      setRideStatus(latestSnap?.status || sh.status || 'scheduled');
+      if (corridor.length >= 2) {
+        setSmoothCorridor(corridor);
+      } else if (Array.isArray(sh.stops) && sh.stops.length >= 2) {
+        const validStops = sh.stops
+          .filter((s: any) => Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lng)))
+          .map((s: any) => ({ lat: Number(s.lat), lng: Number(s.lng) }));
+        setSmoothCorridor(validStops);
+      } else {
+        setSmoothCorridor([]);
+      }
+    } else {
+      setSmoothCorridor(corridor);
+      if (latestSnap?.status) setRideStatus(latestSnap.status);
     }
 
-    if (navigator.permissions && navigator.permissions.query) {
-      navigator.permissions
-        .query({ name: 'geolocation' as PermissionName })
-        .then((permissionStatus) => {
-          if (permissionStatus.state === 'granted') {
-            setGeoPermission('granted');
-            startWatchingPosition();
-          } else if (permissionStatus.state === 'denied') {
-            setGeoPermission('denied');
-          } else {
-            setGeoPermission('prompt');
-          }
-
-          permissionStatus.onchange = () => {
-            if (permissionStatus.state === 'granted') {
-              setGeoPermission('granted');
-              startWatchingPosition();
-            } else if (permissionStatus.state === 'denied') {
-              setGeoPermission('denied');
-              stopWatchingPosition();
-            } else {
-              setGeoPermission('prompt');
-            }
-          };
-        })
-        .catch(() => {
-          setGeoPermission('prompt');
-        });
+    if (
+      latestSnap?.lastLocation &&
+      Number.isFinite(Number(latestSnap.lastLocation.lat)) &&
+      Number.isFinite(Number(latestSnap.lastLocation.lng))
+    ) {
+      setVehicleLocation({
+        lat: Number(latestSnap.lastLocation.lat),
+        lng: Number(latestSnap.lastLocation.lng),
+        heading: Number(latestSnap.lastLocation.heading || 0),
+        accuracy: Number(latestSnap.lastLocation.accuracy || 15),
+        updatedAt: latestSnap.lastLocation.recordedAt,
+      });
+      setTelemetry((prev) => ({
+        ...prev,
+        speedKmh: Math.round(Number(latestSnap.lastLocation!.speed || 0) * 3.6),
+      }));
     }
   }, []);
 
-  // Load User Bookings and Trip Data
   useEffect(() => {
     let isMounted = true;
-    setIsLoading(true);
 
     async function loadData() {
-      try {
-        const [bookings, trips] = await Promise.all([
-          bookingApi.getMyBookings().catch(() => [] as MyBooking[]),
-          bookingApi.getTrips().catch(() => [] as ShuttleTrip[]),
-        ]);
+      const [bookings, ridesData, trips] = await Promise.all([
+        bookingApi.getMyBookings().catch(() => [] as MyBooking[]),
+        routingApi.getRides().catch(() => ({ offers: [], requests: [], myOffers: [], myMatches: [] })),
+        bookingApi.getTrips().catch(() => [] as ShuttleTrip[]),
+      ]);
 
-        if (!isMounted) return;
+      if (!isMounted) return;
 
-        setMyBookings(bookings);
-        setAvailableTrips(trips);
+      setMyBookings(bookings);
+      setMyCarpoolMatches(ridesData.myMatches || []);
+      setAvailableTrips(trips);
 
-        // Select initial trip: prop > active booking > first available trip > default 1
-        let targetTripId = propTripId;
-        if (!targetTripId && bookings.length > 0) {
-          const activeBooking = bookings.find((b) => b.status === 'confirmed' || b.status === 'boarded');
-          if (activeBooking) {
-            targetTripId = activeBooking.tripId;
-          } else {
-            targetTripId = bookings[0].tripId;
-          }
-        }
+      let targetTripId = propTripId;
+      let targetKind = tripKind;
 
-        if (!targetTripId && trips.length > 0) {
-          targetTripId = trips[0].id;
-        }
+      if (!targetTripId && ridesData.myMatches?.length > 0) {
+        const liveMatch = ridesData.myMatches.find((m) => m.tripStatus === 'in_progress' && m.tripId);
+        const anyMatch = ridesData.myMatches.find((m) => m.tripId);
+        targetTripId = liveMatch?.tripId || anyMatch?.tripId;
+        targetKind = 'carpool';
+      }
 
-        const resolvedTripId = targetTripId ?? null;
-        setActiveTripId(resolvedTripId);
+      if (!targetTripId && bookings.length > 0) {
+        const activeBooking = bookings.find(
+          (b) => b.status === 'confirmed' || b.status === 'boarded'
+        );
+        targetTripId = (activeBooking || bookings[0]).tripId;
+        targetKind = 'shuttle';
+      }
 
-        if (!resolvedTripId) {
-          return;
-        }
+      if (!targetTripId && ridesData.myOffers?.length > 0) {
+        const liveOffer = ridesData.myOffers.find((o) => o.tripStatus === 'in_progress' && o.tripId);
+        if (liveOffer?.tripId) { targetTripId = liveOffer.tripId; targetKind = 'carpool'; }
+      }
 
-        // Fetch detailed route stops and real high-res corridor geometry
-        try {
-          const [details, corridor] = await Promise.all([
-            bookingApi.getTripDetails(resolvedTripId).catch(() => null),
-            safetyApi.getCorridor(resolvedTripId).catch(() => [] as MapCoordinate[]),
-          ]);
-          if (isMounted) {
-            if (details) setTripDetails(details);
-            if (corridor && corridor.length >= 2) setSmoothCorridor(corridor);
-          }
-        } catch {
-          // Real trip/corridor unavailable
-        }
-      } finally {
-        if (isMounted) setIsLoading(false);
+      if (!targetTripId && trips.length > 0) {
+        targetTripId = trips[0].id;
+        targetKind = 'shuttle';
+      }
+
+      const resolvedTripId = targetTripId ?? null;
+      setActiveTripId(resolvedTripId);
+
+      if (resolvedTripId) {
+        await loadSingleTripContext(resolvedTripId, targetKind);
       }
     }
 
-    loadData();
-
+    loadData().catch(() => setSosErrorMsg('Trip authorization or tracking unavailable.'));
     return () => {
       isMounted = false;
     };
-  }, [propTripId]);
+  }, [propTripId, tripKind, loadSingleTripContext]);
 
-  // Load trip details when activeTripId changes
-  const handleSelectTrip = async (newTripId: number) => {
-    setActiveTripId(newTripId);
-    setSmoothCorridor([]);
-    setVehicleLocation(null);
-    setSosStatus('idle');
-    setTelemetry({ speedKmh: 0, distanceMeters: 0, isDeviated: false, anomalyMessage: null });
-    try {
-      const details = await bookingApi.getTripDetails(newTripId);
-      setTripDetails(details);
-    } catch {
-      // Keep existing or fallback
-    }
-  };
-
-  useEffect(() => {
-    let current = true;
-    setSafetyTripId(undefined);
-    if (activeTripId)
-      safetyApi
-        .shuttleTrip(activeTripId)
-        .then((id) => {
-          if (current) setSafetyTripId(id);
-        })
-        .catch(() => {
-          if (current) setWsConnected(false);
-        });
-    return () => {
-      current = false;
-    };
-  }, [activeTripId]);
-
-  const joinedTrip = useRef<number>();
-  // Transmit real location to Safety WebSocket
-  const sendLocationUpdate = useCallback(
-    (
-      lat: number,
-      lng: number,
-      speedMps: number | null,
-      heading: number | null,
-      accuracy: number,
-      timestamp: number
-    ) => {
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        const role = getCachedUser()?.role;
-        if (!joinedTrip.current || (role !== 'driver' && role !== 'admin')) return;
-        wsRef.current.send(
-          JSON.stringify({
-            v: 1,
-            type: 'location',
-            tripId: joinedTrip.current,
-            lat,
-            lng,
-            speed: speedMps ?? 0,
-            heading: heading || 0,
-            accuracy,
-            recordedAt: new Date(timestamp).toISOString(),
-          })
-        );
-      }
-    },
-    []
+  const activeStops = useMemo(
+    () =>
+      (carpoolDetails?.stops || tripDetails?.stops || []).filter(
+        (s: any) => Number.isFinite(Number(s?.lat)) && Number.isFinite(Number(s?.lng))
+      ),
+    [carpoolDetails?.stops, tripDetails?.stops]
   );
 
-  // Position Watcher Handler
-  const startWatchingPosition = useCallback(() => {
-    if (!('geolocation' in navigator)) return;
-    if (geoWatchIdRef.current !== null) return;
-
-    geoWatchIdRef.current = navigator.geolocation.watchPosition(
-      (position) => {
-        const { latitude, longitude, speed, heading, accuracy } = position.coords;
-        const coords = {
-          lat: latitude,
-          lng: longitude,
-          speed: speed !== null ? Math.round(speed * 3.6) : 0,
-          heading: heading || 0,
-          accuracy: accuracy,
-        };
-        setUserLocation(coords);
-        sendLocationUpdate(latitude, longitude, speed, heading, accuracy, position.timestamp);
-      },
-      (error) => {
-        if (error.code === error.PERMISSION_DENIED) {
-          setGeoPermission('denied');
-        }
-      },
-      {
-        enableHighAccuracy: true,
-        maximumAge: 5000,
-        timeout: 12000,
-      }
-    );
-  }, [sendLocationUpdate]);
-
-  const stopWatchingPosition = () => {
-    if (geoWatchIdRef.current !== null) {
-      navigator.geolocation.clearWatch(geoWatchIdRef.current);
-      geoWatchIdRef.current = null;
-    }
-  };
-
-  // Request Geolocation Explicitly from User Action
-  const requestLocationPermission = () => {
-    if (!('geolocation' in navigator)) {
-      setGeoPermission('unsupported');
+  useEffect(() => {
+    if (!vehicleLocation) {
+      setRiderStreetName('');
       return;
     }
+    if (
+      !lastGeocodedRiderRef.current ||
+      haversineMeters(lastGeocodedRiderRef.current, vehicleLocation) >= 50
+    ) {
+      lastGeocodedRiderRef.current = { lat: vehicleLocation.lat, lng: vehicleLocation.lng };
+      reverseGeocodeName(vehicleLocation.lat, vehicleLocation.lng).then((name) => {
+        setRiderStreetName(name);
+      });
+    }
 
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        setGeoPermission('granted');
-        const { latitude, longitude, speed, heading, accuracy } = position.coords;
-        const coords = {
-          lat: latitude,
-          lng: longitude,
-          speed: speed !== null ? Math.round(speed * 3.6) : 0,
-          heading: heading || 0,
-          accuracy: accuracy,
-        };
-        setUserLocation(coords);
-        sendLocationUpdate(latitude, longitude, speed, heading, accuracy, position.timestamp);
-        startWatchingPosition();
-      },
-      (error) => {
-        if (error.code === error.PERMISSION_DENIED) {
-          setGeoPermission('denied');
-        }
-      },
-      {
-        enableHighAccuracy: true,
-        timeout: 10000,
-      }
-    );
+    if (
+      activeStops.length >= 1 &&
+      (!lastRoutedRiderRef.current ||
+        haversineMeters(lastRoutedRiderRef.current, vehicleLocation) >= 75)
+    ) {
+      lastRoutedRiderRef.current = { lat: vehicleLocation.lat, lng: vehicleLocation.lng };
+      const finalStop = activeStops[activeStops.length - 1];
+      routingApi
+        .computeRoute({
+          origin: { lat: vehicleLocation.lat, lng: vehicleLocation.lng },
+          destination: { lat: Number(finalStop.lat), lng: Number(finalStop.lng) },
+          algorithm: 'astar',
+          mode: 'time',
+        })
+        .then((res) => {
+          if (res.path?.length >= 2) {
+            setSmoothCorridor(res.path);
+          }
+          if (typeof res.distanceM === 'number') {
+            setDistFromRiderKm(Number((res.distanceM / 1000).toFixed(1)));
+          }
+          if (typeof res.etaSeconds === 'number') {
+            setEtaFromRiderMin(Math.max(1, Math.round(res.etaSeconds / 60)));
+          }
+        })
+        .catch(() => {});
+    }
+  }, [vehicleLocation?.lat, vehicleLocation?.lng, activeStops]);
+
+  const handleSelectTrip = async (newTripId: number, kind?: 'shuttle' | 'carpool') => {
+    if (!newTripId || (newTripId === activeTripId && (kind === 'carpool') === Boolean(carpoolDetails))) return;
+    setVehicleLocation(null);
+    setRiderStreetName('');
+    setDistFromRiderKm(null);
+    setEtaFromRiderMin(null);
+    lastGeocodedRiderRef.current = null;
+    lastRoutedRiderRef.current = null;
+    setTelemetry({ speedKmh: 0, distanceMeters: 0, isDeviated: false, anomalyMessage: null });
+    setActiveTripId(newTripId);
+    await loadSingleTripContext(newTripId, kind);
   };
 
-  // Connect to Module 4 Safety WebSocket server with short-lived WS ticket
+  // Connect to Safety WebSocket room
   useEffect(() => {
     if (!safetyTripId) {
       setWsConnected(false);
@@ -303,21 +311,17 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
 
     let cancelled = false;
     let ws: WebSocket | null = null;
+
     async function connectSocket() {
-      const url = await safetyApi.socketUrl();
+      const wsUrl = await safetyApi.socketUrl();
       if (cancelled) return;
-      ws = new WebSocket(url);
+      ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
       ws.onopen = () => {
         if (!ws) return;
-        ws.send(
-          JSON.stringify({
-            v: 1,
-            type: 'join',
-            tripId: safetyTripId,
-          })
-        );
+        setWsConnected(true);
+        ws.send(JSON.stringify({ v: 1, type: 'join', tripId: safetyTripId }));
 
         keepaliveTimerRef.current = setInterval(() => {
           if (ws && ws.readyState === WebSocket.OPEN) {
@@ -330,12 +334,12 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
         try {
           const msg = JSON.parse(event.data);
 
-          if (cancelled) return;
           if (msg.type === 'joined') {
-            setWsConnected(true);
-            joinedTrip.current = msg.tripId;
             const participantList = Array.isArray(msg.participants) ? msg.participants : [];
             setParticipantsCount(participantList.length || 1);
+            if (msg.tripStatus) {
+              setRideStatus(msg.tripStatus);
+            }
             if (Array.isArray(msg.corridor) && msg.corridor.length >= 2) {
               setSmoothCorridor(msg.corridor);
             }
@@ -351,53 +355,71 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
               setVehicleLocation({
                 lat: Number(driverWithLoc.lastLocation.lat),
                 lng: Number(driverWithLoc.lastLocation.lng),
+                heading: Number(driverWithLoc.lastLocation.heading || 0),
+                accuracy: Number(driverWithLoc.lastLocation.accuracy || 15),
+                updatedAt: driverWithLoc.lastLocation.recordedAt,
               });
+              setTelemetry((prev) => ({
+                ...prev,
+                speedKmh: Math.round(Number(driverWithLoc.lastLocation.speed || 0) * 3.6),
+              }));
+            }
+          }
+
+          if (msg.type === 'trip_status' && msg.status) {
+            setRideStatus(msg.status);
+            if (tripUpdatesEnabled) {
+              const label =
+                msg.status === 'in_progress'
+                  ? 'Your driver started the ride — live GPS tracking active!'
+                  : msg.status === 'completed'
+                    ? 'Trip marked completed.'
+                    : `Trip status updated: ${String(msg.status).replace('_', ' ')}`;
+              setTripUpdateToast(label);
+              setTimeout(() => setTripUpdateToast(null), 6000);
             }
           }
 
           if (msg.type === 'location') {
-            setVehicleLocation({ lat: msg.lat, lng: msg.lng });
+            const rawSpeedMps = Number(msg.speed ?? 0);
+            const speedKmh = Math.round(rawSpeedMps * 3.6);
+            const distM = Math.round(Number(msg.distanceM ?? msg.distanceMeters ?? 0));
+
+            setVehicleLocation({
+              lat: Number(msg.lat),
+              lng: Number(msg.lng),
+              heading: Number(msg.heading || 0),
+              accuracy: Number(msg.accuracy || 15),
+              updatedAt: msg.recordedAt || new Date().toISOString(),
+            });
+            setRideStatus((prev) => (prev === 'completed' ? prev : 'in_progress'));
             setTelemetry((prev) => ({
               ...prev,
-              speedKmh: msg.speed == null ? prev.speedKmh : Math.round(msg.speed * 3.6),
-              distanceMeters: msg.distanceMeters ?? prev.distanceMeters,
-              isDeviated: prev.isDeviated,
+              speedKmh,
+              distanceMeters: distM,
+              isDeviated: distM > 250,
             }));
           }
 
           if (msg.type === 'deviation' || msg.type === 'anomaly') {
             setTelemetry((prev) => ({
               ...prev,
+              distanceMeters: Math.round(Number(msg.distanceM ?? prev.distanceMeters)),
               isDeviated: msg.level !== 'normal',
-              distanceMeters: Math.round(msg.distanceM),
-              anomalyMessage:
-                (msg.level === 'auto_sos'
-                  ? 'Automatic SOS recorded'
-                  : msg.level === 'admin_alert'
-                    ? 'Company admin alert'
-                    : 'Route warning') +
-                ' · ' +
-                Math.round(msg.distanceM) +
-                ' m off route',
+              anomalyMessage: msg.level === 'normal' ? null : msg.message || 'Corridor deviation detected by safety shield',
             }));
           }
 
-          if (msg.type === 'sos_resolved') setSosStatus('idle');
           if (msg.type === 'sos') {
             setSosStatus('active');
           }
         } catch {
-          // Payload parsing error
+          // ignore malformed messages
         }
       };
 
-      ws.onclose = () => {
-        setWsConnected(false);
-      };
-
-      ws.onerror = () => {
-        setWsConnected(false);
-      };
+      ws.onclose = () => setWsConnected(false);
+      ws.onerror = () => setWsConnected(false);
     }
 
     connectSocket().catch(() => setWsConnected(false));
@@ -405,20 +427,11 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
     return () => {
       cancelled = true;
       if (keepaliveTimerRef.current) clearInterval(keepaliveTimerRef.current);
-      joinedTrip.current = undefined;
       if (wsRef.current) wsRef.current.close();
       if (ws) ws.close();
     };
-  }, [safetyTripId]);
+  }, [safetyTripId, tripUpdatesEnabled]);
 
-  // Clean up position watcher on unmount
-  useEffect(() => {
-    return () => {
-      stopWatchingPosition();
-    };
-  }, []);
-
-  // Trigger Real SOS Dispatch
   const handleTriggerSos = async () => {
     setSosStatus('sending');
     setSosErrorMsg(null);
@@ -426,7 +439,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
       const lat = userLocation?.lat ?? vehicleLocation?.lat;
       const lng = userLocation?.lng ?? vehicleLocation?.lng;
       await safetyApi.triggerSos({
-        ...(safetyTripId ? { tripId: safetyTripId } : {}),
+        ...(activeTripId ? { tripId: safetyTripId } : {}),
         ...(lat !== undefined && lng !== undefined ? { lat, lng } : {}),
         note: 'Live commute emergency assistance request from mobile web client',
       });
@@ -437,102 +450,248 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
     }
   };
 
-  // Compute Route Polyline & Markers strictly from PostGIS corridor or real trip stops
-  const routePolyline: MapCoordinate[] = React.useMemo(() => {
-    if (smoothCorridor.length >= 2) {
-      return smoothCorridor;
-    }
-    if (tripDetails?.stops && tripDetails.stops.length >= 2) {
-      return tripDetails.stops
-        .filter((s: any) => Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lng)))
-        .map((s: any) => ({
-          lat: Number(s.lat),
-          lng: Number(s.lng),
-        }));
+  const isCarpool = Boolean(carpoolDetails);
+
+  const routePolyline: MapCoordinate[] = useMemo(() => {
+    if (smoothCorridor.length >= 2) return smoothCorridor;
+    if (activeStops.length >= 2) {
+      return activeStops.map((s: any) => ({
+        lat: Number(s.lat),
+        lng: Number(s.lng),
+      }));
     }
     return [];
-  }, [smoothCorridor, tripDetails]);
+  }, [smoothCorridor, activeStops]);
 
-  const mapMarkers: SharedMapMarker[] = React.useMemo(() => {
+  const mapMarkers: SharedMapMarker[] = useMemo(() => {
     const baseMarkers: SharedMapMarker[] =
-      tripDetails?.stops && tripDetails.stops.length > 0
-        ? tripDetails.stops
-            .filter((s: any) => Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lng)))
-            .map((s: any, idx: number) => ({
-              lat: Number(s.lat),
-              lng: Number(s.lng),
-              label: s.name || s.stopName || String(idx + 1),
-              color:
-                idx === 0 ? '#0d631b' : idx === (tripDetails.stops?.length ?? 1) - 1 ? '#005db7' : '#0284c7',
-            }))
-        : smoothCorridor.length >= 2
-          ? [
-              { lat: smoothCorridor[0].lat, lng: smoothCorridor[0].lng, label: 'Origin', color: '#0d631b' },
-              {
-                lat: smoothCorridor[smoothCorridor.length - 1].lat,
-                lng: smoothCorridor[smoothCorridor.length - 1].lng,
-                label: 'Destination',
-                color: '#005db7',
-              },
-            ]
-          : [];
+      activeStops.length > 0
+        ? activeStops.map((s: any, idx: number) => ({
+            lat: Number(s.lat),
+            lng: Number(s.lng),
+            label: idx === 0 ? 'A' : idx === activeStops.length - 1 ? 'B' : String(idx),
+            title: s.name || s.stopName || `Stop ${idx + 1}`,
+            color:
+              idx === 0
+                ? '#0d631b'
+                : idx === activeStops.length - 1
+                  ? '#ba1a1a'
+                  : '#005db7',
+          }))
+        : [];
 
-    if (vehicleLocation && userLocation) {
+    if (userLocation) {
       baseMarkers.push({
         lat: userLocation.lat,
         lng: userLocation.lng,
         label: 'You',
-        color: '#0284c7',
+        title: `Your GPS (${userLocation.lat.toFixed(4)}, ${userLocation.lng.toFixed(4)})`,
+        color: '#4f46e5',
       });
     }
 
     return baseMarkers;
-  }, [tripDetails, smoothCorridor, vehicleLocation, userLocation]);
+  }, [activeStops, userLocation]);
 
   const activeBooking = activeTripId ? myBookings.find((b) => b.tripId === activeTripId) : undefined;
+  const activeCarpoolMatch = activeTripId
+    ? myCarpoolMatches.find((m) => m.tripId === activeTripId)
+    : undefined;
+
+  const displayRouteTitle =
+    carpoolDetails?.routeName ||
+    tripDetails?.routeName ||
+    activeBooking?.routeName ||
+    (activeCarpoolMatch
+      ? `Carpool · ${activeCarpoolMatch.originName} → ${activeCarpoolMatch.destinationName}`
+      : 'Live Location Tracking');
+
+  const driverDisplayName =
+    carpoolDetails?.driverName ||
+    tripDetails?.driverName ||
+    activeCarpoolMatch?.driverName ||
+    'Assigned Driver';
+
+  const vehicleDisplay =
+    carpoolDetails?.vehicle.plateNo ||
+    tripDetails?.vehicle.plateNo ||
+    activeBooking?.plateNo ||
+    activeCarpoolMatch?.driverVehicle ||
+    'Corporate Vehicle';
+
+  const uniqueCarpoolOptions = useMemo(() => {
+    const seen = new Set<number>();
+    return myCarpoolMatches.filter((m) => {
+      if (!m.tripId || seen.has(m.tripId)) return false;
+      seen.add(m.tripId);
+      return true;
+    });
+  }, [myCarpoolMatches]);
+
+  const totalTripChoices =
+    uniqueCarpoolOptions.length + myBookings.length + availableTrips.length;
+
+  // Resolve passenger's real pickup coordinate for Proximity Alerts (live GPS -> pickup stop -> saved Home/Office GPS)
+  const pickupReference = useMemo((): { coord: MapCoordinate; label: string } | null => {
+    if (userLocation) {
+      return {
+        coord: { lat: userLocation.lat, lng: userLocation.lng },
+        label: 'your live GPS',
+      };
+    }
+    if (commutePlan.originCoord) {
+      return {
+        coord: commutePlan.originCoord,
+        label: commutePlan.originName || 'your saved pickup',
+      };
+    }
+    if (activeStops.length > 0) {
+      return {
+        coord: { lat: Number(activeStops[0].lat), lng: Number(activeStops[0].lng) },
+        label: String(activeStops[0].name || activeStops[0].stopName || 'pickup stop'),
+      };
+    }
+    return null;
+  }, [userLocation, commutePlan.originCoord, commutePlan.originName, activeStops]);
+
+  const pickupDistanceM = useMemo((): number | null => {
+    if (!vehicleLocation || !pickupReference) return null;
+    return Math.round(haversineMeters(vehicleLocation, pickupReference.coord));
+  }, [vehicleLocation, pickupReference]);
+
+  const isWithinProximity = Boolean(
+    proximityAlertsEnabled &&
+      rideStatus === 'in_progress' &&
+      pickupDistanceM !== null &&
+      pickupDistanceM <= proximityRadiusM
+  );
+
+  // Fire haptic + browser notification once per trip when driver enters user's configured proximity radius
+  useEffect(() => {
+    if (!isWithinProximity || !activeTripId || !pickupReference || pickupDistanceM === null) {
+      return;
+    }
+    if (notifiedProximityTripRef.current === activeTripId) return;
+    notifiedProximityTripRef.current = activeTripId;
+    setProximityDismissed(false);
+
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate([180, 90, 180]);
+      } catch {
+        // Ignore if user gesture required
+      }
+    }
+
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      try {
+        new Notification('Ride Approaching Pickup', {
+          body: `${driverDisplayName} is ${pickupDistanceM}m from ${pickupReference.label}.`,
+        });
+      } catch {
+        // Ignore WebView notification unsupported error
+      }
+    }
+  }, [
+    isWithinProximity,
+    activeTripId,
+    pickupReference,
+    pickupDistanceM,
+    driverDisplayName,
+  ]);
+
+  const handleEnableBrowserNotifications = async () => {
+    if (typeof Notification === 'undefined') return;
+    try {
+      const res = await Notification.requestPermission();
+      setNotifPerm(res);
+    } catch {
+      // Ignore permission prompt errors
+    }
+  };
+
+  const etaLabel =
+    etaFromRiderMin !== null
+      ? `ETA ${etaFromRiderMin} min`
+      : carpoolDetails?.timeWindowStart ||
+        (tripDetails?.departAt
+          ? new Date(tripDetails.departAt).toLocaleTimeString([], {
+              hour: '2-digit',
+              minute: '2-digit',
+            })
+          : 'Scheduled');
 
   return (
-    <div className="relative w-full h-[calc(100vh-64px)] overflow-hidden font-sans bg-surface flex flex-col">
-      {/* Top Telematics & Status Bar */}
-      <div className="absolute top-2 left-4 right-4 z-20 max-w-lg mx-auto flex flex-col gap-2">
-        {/* Stream & Trip Status Card */}
-        <div className="bg-surface/95 backdrop-blur-md p-3 rounded-2xl shadow-md border border-outline-variant/30 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
+    <div className="w-full max-w-lg mx-auto h-[calc(100dvh-128px)] min-h-[480px] px-3 py-2 flex flex-col gap-2 font-sans bg-surface overflow-hidden">
+      {/* 1. Docked Top Status & Trip Selector Bar (Never overlapped by map) */}
+      <div className="shrink-0 flex flex-col gap-1.5">
+        <div className="bg-surface-container-lowest p-2.5 rounded-2xl shadow-sm border border-outline-variant/30 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
             <div
-              className={`w-3 h-3 rounded-full ${
-                wsConnected ? 'bg-primary' : 'bg-surface-variant border border-outline'
+              className={`w-3 h-3 rounded-full shrink-0 ${
+                vehicleLocation
+                  ? 'bg-sky-600'
+                  : wsConnected
+                    ? 'bg-primary'
+                    : 'bg-surface-variant border border-outline'
               }`}
-              title={wsConnected ? 'Connected to Safety Telematics' : 'Connecting to Telematics Gateway'}
             />
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-bold text-on-surface">
-                  {tripDetails?.routeName ||
-                    (activeBooking ? activeBooking.routeName : 'Active Shuttle Stream')}
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-xs font-bold text-on-surface truncate max-w-[190px]">
+                  {riderStreetName || displayRouteTitle}
                 </span>
-                <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-surface-container-high text-on-surface-variant font-medium">
-                  {activeTripId ? `Trip #${activeTripId}` : 'No Trip Selected'}
+                <span
+                  className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase ${
+                    rideStatus === 'in_progress'
+                      ? 'bg-emerald-700 text-white'
+                      : rideStatus === 'completed'
+                        ? 'bg-slate-200 text-slate-700'
+                        : 'bg-surface-container-high text-on-surface-variant'
+                  }`}
+                >
+                  {rideStatus === 'in_progress' ? 'Rider Live' : rideStatus.replace('_', ' ')}
                 </span>
               </div>
-              {sosErrorMsg && <div className="text-[10px] text-red-600 font-semibold">{sosErrorMsg}</div>}
-              <div className="text-[10px] text-on-surface-variant flex items-center gap-2">
-                <span>{wsConnected ? 'RFC 6455 Telematics Live' : 'Connecting Stream...'}</span>
-                {participantsCount > 0 && <span>· {participantsCount} in room</span>}
+              {sosErrorMsg && (
+                <div className="text-[10px] text-red-600 font-semibold">{sosErrorMsg}</div>
+              )}
+              <div className="text-[10px] text-on-surface-variant truncate">
+                {vehicleLocation ? (
+                  <span className="font-mono">
+                    {driverDisplayName.split(' ')[0]}: {vehicleLocation.lat.toFixed(5)},{' '}
+                    {vehicleLocation.lng.toFixed(5)} (±{Math.round(vehicleLocation.accuracy || 15)}m)
+                  </span>
+                ) : (
+                  <span>
+                    {wsConnected
+                      ? 'Connected · Waiting for rider device GPS'
+                      : 'Connecting to live GPS stream...'}
+                  </span>
+                )}
               </div>
             </div>
           </div>
 
-          {/* Active Trip Selector Dropdown if multiple trips available */}
-          {(myBookings.length > 1 || availableTrips.length > 1) && (
+          {totalTripChoices > 1 && (
             <select
-              value={activeTripId ?? ''}
-              onChange={(e) => handleSelectTrip(Number(e.target.value))}
-              className="text-xs font-semibold bg-surface-container-high text-on-surface border border-outline-variant/40 rounded-xl px-2 py-1 outline-none cursor-pointer max-w-[130px] truncate"
+              value={activeTripId ? `${carpoolDetails ? 'carpool' : 'shuttle'}:${activeTripId}` : ''}
+              onChange={(e) => { const [kind, id] = e.target.value.split(':'); void handleSelectTrip(Number(id), kind as 'shuttle' | 'carpool'); }}
+              className="text-xs font-semibold bg-surface-container-high text-on-surface border border-outline-variant/40 rounded-xl px-2 py-1.5 outline-none cursor-pointer max-w-[130px] truncate shrink-0"
             >
+              {uniqueCarpoolOptions.length > 0 && (
+                <optgroup label="My Carpool Rides">
+                  {uniqueCarpoolOptions.map((m) => (
+                    <option key={`cp-${m.tripId}`} value={`carpool:${m.tripId}`}>
+                      Carpool #{m.tripId} · {m.originName} → {m.destinationName}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
               {myBookings.length > 0 && (
-                <optgroup label="My Booked Commutes">
+                <optgroup label="My Booked Shuttles">
                   {myBookings.map((b) => (
-                    <option key={`mb-${b.id}`} value={b.tripId}>
+                    <option key={`mb-${b.id}`} value={`shuttle:${b.tripId}`}>
                       Trip #{b.tripId} - {b.routeName}
                     </option>
                   ))}
@@ -541,7 +700,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
               {availableTrips.length > 0 && (
                 <optgroup label="Corridor Shuttles">
                   {availableTrips.map((t) => (
-                    <option key={`tr-${t.id}`} value={t.id}>
+                    <option key={`tr-${t.id}`} value={`shuttle:${t.id}`}>
                       Trip #{t.id} - {t.routeName}
                     </option>
                   ))}
@@ -551,183 +710,250 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
           )}
         </div>
 
-        {/* Geolocation Permission Notification Card if Not Yet Granted */}
-        {geoPermission === 'prompt' && (
-          <div className="bg-surface/95 backdrop-blur-md p-3 rounded-2xl shadow-md border border-primary/30 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="material-symbols-outlined text-[20px] text-primary">my_location</span>
-              <div className="flex flex-col">
-                <span className="text-xs font-bold text-on-surface">Enable Commuter GPS</span>
-                <span className="text-[10px] text-on-surface-variant">
-                  Transmit real-time position for corridor safety verification
-                </span>
-              </div>
-            </div>
-            <button
-              onClick={requestLocationPermission}
-              className="px-3 py-1.5 rounded-xl bg-primary text-on-primary text-xs font-bold shadow-sm hover:bg-primary-hover active:scale-95 transition-all cursor-pointer whitespace-nowrap"
-            >
-              Allow GPS
-            </button>
-          </div>
-        )}
-
-        {/* Permission Denied Notice */}
         {geoPermission === 'denied' && (
-          <div className="bg-amber-50 dark:bg-amber-950/40 p-2.5 rounded-xl border border-amber-300 dark:border-amber-700/50 flex items-center gap-2 text-xs text-amber-900 dark:text-amber-200">
-            <span className="material-symbols-outlined text-[18px]">location_disabled</span>
-            <span>Device GPS access is blocked in browser settings. Showing scheduled corridor route.</span>
-          </div>
-        )}
-
-        {/* Deviation Warning Alert if Corridor Deviation Detected */}
-        {telemetry.isDeviated && (
-          <div className="p-3 rounded-2xl bg-error-container text-on-error-container text-xs flex items-center justify-between shadow-md border border-error/30">
-            <div className="flex items-center gap-2">
-              <span className="material-symbols-outlined text-[20px] text-error">warning</span>
-              <div>
-                <span className="font-bold block">Corridor Deviation Detected</span>
-                <span className="text-[10px] opacity-90">
-                  {telemetry.anomalyMessage || `Vehicle is ${telemetry.distanceMeters}m off route`}
-                </span>
-              </div>
-            </div>
+          <div className="bg-amber-50 px-3 py-2 rounded-xl border border-amber-300 flex items-center justify-between gap-2 text-xs text-amber-950">
+            <span>Allow browser Location access to also display your own GPS marker.</span>
             <button
-              onClick={onOpenSos}
-              className="bg-error text-on-error px-2.5 py-1.5 rounded-xl font-bold text-xs uppercase cursor-pointer hover:brightness-95 active:scale-95 transition-all"
+              type="button"
+              onClick={() => setRetryUserGpsKey((k) => k + 1)}
+              className="px-2.5 py-1 rounded-lg bg-amber-700 text-white font-bold text-[11px] cursor-pointer shrink-0"
             >
-              Trigger SOS
+              Retry
             </button>
           </div>
         )}
 
-        {/* Active Emergency SOS Alert Banner */}
-        {sosStatus === 'active' && (
-          <div className="p-3 rounded-2xl bg-error text-on-error text-xs flex items-center justify-between shadow-lg">
-            <div className="flex items-center gap-2">
-              <span className="material-symbols-outlined text-[20px]">e911_emergency</span>
-              <span className="font-bold">Emergency SOS recorded</span>
+        {telemetry.isDeviated && (
+          <div className="px-3 py-2 rounded-xl bg-error-container text-on-error-container text-xs flex items-center justify-between border border-error/30">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="material-symbols-outlined text-[18px] text-error shrink-0">warning</span>
+              <span className="font-bold truncate">
+                {telemetry.anomalyMessage || `Off corridor by ${telemetry.distanceMeters}m`}
+              </span>
             </div>
-            <span className="text-[10px] bg-white/20 px-2 py-0.5 rounded-md font-bold">ACTIVE</span>
+            <button
+              onClick={() => onOpenSos(safetyTripId)}
+              className="bg-error text-on-error px-2.5 py-1 rounded-lg font-bold text-[11px] uppercase cursor-pointer shrink-0"
+            >
+              SOS
+            </button>
+          </div>
+        )}
+
+        {sosStatus === 'active' && (
+          <div className="px-3 py-2 rounded-xl bg-error text-on-error text-xs flex items-center justify-between">
+            <span className="font-bold">Safety Dispatch Alerted · Emergency Team Responding</span>
+            <span className="text-[10px] bg-white/20 px-2 py-0.5 rounded font-bold">ACTIVE</span>
+          </div>
+        )}
+
+        {tripUpdateToast && (
+          <div className="px-3 py-2 rounded-xl bg-primary text-on-primary text-xs font-semibold flex items-center justify-between gap-2 shadow-sm">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="material-symbols-outlined text-[16px] shrink-0">info</span>
+              <span className="truncate">{tripUpdateToast}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTripUpdateToast(null)}
+              className="text-on-primary/80 hover:text-on-primary cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-[15px]">close</span>
+            </button>
+          </div>
+        )}
+
+        {isWithinProximity && !proximityDismissed && pickupDistanceM !== null && pickupReference && (
+          <div className="px-3 py-2 rounded-xl bg-emerald-700 text-white text-xs flex items-center justify-between gap-2 shadow-sm">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="material-symbols-outlined text-[18px] shrink-0">
+                notifications_active
+              </span>
+              <div className="min-w-0">
+                <span className="font-bold block truncate">
+                  Proximity Alert: {driverDisplayName.split(' ')[0]} is {pickupDistanceM}m away!
+                </span>
+                <span className="text-[10px] text-emerald-100 block truncate">
+                  Within your {proximityRadiusM}m alert zone ({pickupReference.label})
+                </span>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {notifPerm === 'default' && (
+                <button
+                  type="button"
+                  onClick={handleEnableBrowserNotifications}
+                  className="px-2 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-[10px] font-bold cursor-pointer"
+                >
+                  Push On
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setProximityDismissed(true)}
+                aria-label="Dismiss proximity alert"
+                className="p-0.5 rounded hover:bg-white/20 cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[16px]">close</span>
+              </button>
+            </div>
           </div>
         )}
       </div>
 
-      {/* Main Real Interactive Leaflet Route Map */}
-      <div className="w-full flex-1 relative">
+      {/* 2. Isolated Interactive Map Frame (Expands cleanly without hiding docked details) */}
+      <div className="flex-1 min-h-[210px] relative rounded-2xl overflow-hidden">
         <SharedRouteMap
           routePolyline={routePolyline}
           markers={mapMarkers}
-          liveLocation={vehicleLocation || userLocation}
+          liveLocation={vehicleLocation}
+          liveLabel={
+            vehicleLocation
+              ? `${driverDisplayName.split(' ')[0]} (±${Math.round(vehicleLocation.accuracy || 15)}m)`
+              : undefined
+          }
+          followLiveLocation={followRider}
+          recenterTrigger={recenterCount}
           heightClass="h-full"
+          roundedClass="rounded-2xl"
         />
 
-        {/* Live GPS Coordinates Pill (Bottom Left of Map) */}
-        {(vehicleLocation || userLocation) && (
-          <div className="absolute bottom-24 left-4 z-20 bg-surface/90 backdrop-blur-md px-3 py-1.5 rounded-xl shadow-md border border-outline-variant/30 flex items-center gap-2 text-[11px] text-on-surface">
-            <span className="material-symbols-outlined text-[15px] text-primary">near_me</span>
-            {vehicleLocation ? (
-              <span>
-                Driver Live: {vehicleLocation.lat.toFixed(4)}, {vehicleLocation.lng.toFixed(4)}
-              </span>
-            ) : (
-              <>
-                <span>
-                  {userLocation!.lat.toFixed(4)}, {userLocation!.lng.toFixed(4)}
-                </span>
-                <span className="text-on-surface-variant font-medium">
-                  (±{userLocation!.accuracy ?? 'unknown'}m)
-                </span>
-              </>
-            )}
-          </div>
-        )}
+        {/* Map Corner Controls (z-10 sits safely above isolated z-0 map) */}
+        <div className="absolute top-2.5 right-2.5 z-10 flex flex-col gap-1.5">
+          <button
+            type="button"
+            onClick={() => setMapExpanded((v) => !v)}
+            className="px-2.5 py-1.5 rounded-xl bg-white/95 text-slate-900 border border-slate-200 shadow-md text-[11px] font-bold cursor-pointer flex items-center gap-1"
+            title={mapExpanded ? 'Show full ride details card' : 'Expand map view'}
+          >
+            <span className="material-symbols-outlined text-[16px] text-primary">
+              {mapExpanded ? 'expand_less' : 'open_in_full'}
+            </span>
+            <span>{mapExpanded ? 'Show Details' : 'Larger Map'}</span>
+          </button>
+
+          {vehicleLocation && (
+            <button
+              type="button"
+              onClick={() => {
+                setFollowRider(true);
+                setRecenterCount((c) => c + 1);
+              }}
+              className="px-2.5 py-1.5 rounded-xl bg-white/95 text-slate-900 border border-slate-200 shadow-md text-[11px] font-bold cursor-pointer flex items-center gap-1"
+            >
+              <span className="material-symbols-outlined text-[15px] text-sky-700">my_location</span>
+              <span>Center Rider</span>
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Floating Bottom Telematics Sheet */}
-      <div className="absolute bottom-4 left-4 right-4 z-20 max-w-lg mx-auto">
-        <div className="bg-surface/95 backdrop-blur-md p-4 rounded-2xl shadow-xl border border-outline-variant/30 flex flex-col gap-3">
-          {/* Header Row: Vehicle Info & Booking Link */}
-          <div className="flex items-center justify-between">
-            <div>
-              <div className="flex items-center gap-1.5">
+      {/* 3. Docked Bottom Telematics Details (Full Card OR Compact Always-Visible Bar when map is expanded) */}
+      {mapExpanded ? (
+        <div className="shrink-0 bg-surface-container-lowest px-3 py-2.5 rounded-2xl shadow-sm border border-outline-variant/30 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-on-surface truncate">
+              {driverDisplayName} · {vehicleDisplay}
+            </div>
+            <div className="text-[11px] text-on-surface-variant font-mono">
+              {telemetry.speedKmh} km/h · {distFromRiderKm !== null ? `${distFromRiderKm} km · ` : ''}
+              {etaLabel}
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMapExpanded(false)}
+              className="px-2.5 py-1.5 rounded-xl bg-surface-container-high text-on-surface text-xs font-bold cursor-pointer"
+            >
+              Details
+            </button>
+            <button
+              type="button"
+              onClick={handleTriggerSos}
+              disabled={sosStatus === 'sending'}
+              className="px-2.5 py-1.5 rounded-xl bg-error text-on-error text-xs font-bold cursor-pointer"
+            >
+              SOS
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="shrink-0 bg-surface-container-lowest p-3.5 rounded-2xl shadow-sm border border-outline-variant/30 flex flex-col gap-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="text-[10px] text-primary font-bold uppercase tracking-wider">
-                  {tripDetails?.vehicle.type || 'Corporate Shuttle'}
+                  {isCarpool ? 'Colleague Carpool Host' : tripDetails?.vehicle.type || 'Corporate Shuttle'}
                 </span>
-                {activeBooking && (
+                {(activeBooking || activeCarpoolMatch) && (
                   <span className="text-[10px] px-1.5 py-0.2 rounded-md bg-primary/10 text-primary font-bold">
-                    Booked ({activeBooking.partySize} Seat{activeBooking.partySize > 1 ? 's' : ''})
+                    {activeCarpoolMatch
+                      ? 'Matched Passenger'
+                      : `Booked (${activeBooking!.partySize} Seat${activeBooking!.partySize > 1 ? 's' : ''})`}
                   </span>
                 )}
               </div>
-              <h3 className="text-base font-bold text-on-surface mt-0.5">
-                {tripDetails?.vehicle.plateNo || activeBooking?.plateNo || 'NC-8821 (Shuttle 01)'}
+              <h3 className="text-sm font-bold text-on-surface mt-0.5 truncate">
+                {driverDisplayName} · {vehicleDisplay}
               </h3>
             </div>
 
-            <div className="flex items-center gap-1 bg-surface-container-high px-2.5 py-1 rounded-xl text-xs font-semibold text-on-surface">
+            <div className="flex items-center gap-1 bg-surface-container-high px-2.5 py-1 rounded-xl text-xs font-semibold text-on-surface shrink-0">
               <span className="material-symbols-outlined text-[15px] text-primary">schedule</span>
-              <span>
-                {tripDetails?.departAt
-                  ? new Date(tripDetails.departAt).toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })
-                  : 'Scheduled'}
-              </span>
+              <span>{etaLabel}</span>
             </div>
           </div>
 
-          {/* Telematics Metrics Grid */}
           <div className="grid grid-cols-3 gap-2 py-2 border-y border-outline-variant/20 text-center">
             <div>
-              <span className="text-[10px] text-outline uppercase font-semibold">Speed</span>
-              <div className="text-sm font-bold text-on-surface">
-                {userLocation?.speed
-                  ? `${userLocation.speed} km/h`
-                  : telemetry.speedKmh
-                    ? `${telemetry.speedKmh} km/h`
-                    : '0 km/h'}
+              <span className="text-[10px] text-outline uppercase font-semibold">Rider Speed</span>
+              <div className="text-sm font-bold text-on-surface font-mono">
+                {telemetry.speedKmh} km/h
               </div>
             </div>
             <div>
-              <span className="text-[10px] text-outline uppercase font-semibold">Corridor Dist</span>
+              <span className="text-[10px] text-outline uppercase font-semibold">Remaining</span>
               <div className="text-sm font-bold text-on-surface">
-                {smoothCorridor.length < 2 ? 'Unavailable' : Math.round(telemetry.distanceMeters) + ' m'}
+                {distFromRiderKm !== null
+                  ? `${distFromRiderKm} km`
+                  : telemetry.distanceMeters > 0
+                    ? `${telemetry.distanceMeters} m`
+                    : '--'}
               </div>
             </div>
             <div>
-              <span className="text-[10px] text-outline uppercase font-semibold">Route Stops</span>
+              <span className="text-[10px] text-outline uppercase font-semibold">GPS Status</span>
               <div className="text-sm font-bold text-primary">
-                {tripDetails?.stops?.length || smoothCorridor.length} Waypoints
+                {vehicleLocation
+                  ? `±${Math.round(vehicleLocation.accuracy || 15)}m`
+                  : `${participantsCount} in room`}
               </div>
             </div>
           </div>
 
-          {/* Action Buttons: Emergency SOS & Driver Info */}
           <div className="flex gap-2">
             <button
               onClick={handleTriggerSos}
               disabled={sosStatus === 'sending'}
-              className="flex-1 py-2.5 rounded-xl bg-error-container text-on-error-container font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm hover:brightness-95 active:scale-95 transition-all cursor-pointer disabled:opacity-50"
+              className="flex-1 py-2 rounded-xl bg-error-container text-on-error-container font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm hover:brightness-95 cursor-pointer disabled:opacity-50"
             >
-              <span className="material-symbols-outlined text-[18px]">emergency</span>
+              <span className="material-symbols-outlined text-[17px]">emergency</span>
               <span>{sosStatus === 'sending' ? 'Dispatching...' : 'Emergency SOS'}</span>
             </button>
 
             <button
               onClick={() => setShowDriverModal(true)}
-              className="px-4 py-2.5 rounded-xl bg-surface-container-high text-on-surface font-semibold text-xs flex items-center justify-center gap-1.5 hover:bg-surface-container-highest transition-colors cursor-pointer"
+              className="px-3.5 py-2 rounded-xl bg-surface-container-high text-on-surface font-semibold text-xs flex items-center justify-center gap-1.5 hover:bg-surface-container-highest transition-colors cursor-pointer"
             >
               <span className="material-symbols-outlined text-[16px]">badge</span>
-              <span>Driver Info</span>
+              <span>{isCarpool ? 'Ride Info' : 'Driver Info'}</span>
             </button>
 
-            {!activeBooking && onNavigateToBooking && (
+            {!activeBooking && !activeCarpoolMatch && onNavigateToBooking && (
               <button
                 onClick={onNavigateToBooking}
-                className="px-3 py-2.5 rounded-xl bg-primary/10 text-primary font-bold text-xs flex items-center justify-center gap-1 hover:bg-primary/20 transition-colors cursor-pointer"
-                title="Book a seat on this route"
+                className="px-3 py-2 rounded-xl bg-primary/10 text-primary font-bold text-xs flex items-center justify-center gap-1 hover:bg-primary/20 transition-colors cursor-pointer"
               >
                 <span className="material-symbols-outlined text-[16px]">add_circle</span>
                 <span>Book</span>
@@ -735,20 +961,21 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
             )}
           </div>
         </div>
-      </div>
+      )}
 
-      {/* Driver Information Modal */}
       {showDriverModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[100] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-surface rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-outline-variant/30 flex flex-col gap-4">
             <div className="flex items-center justify-between border-b border-outline-variant/20 pb-3">
               <div className="flex items-center gap-2">
                 <span className="material-symbols-outlined text-primary text-[22px]">badge</span>
-                <h4 className="font-bold text-base text-on-surface">Driver & Shuttle Details</h4>
+                <h4 className="font-bold text-base text-on-surface">
+                  {isCarpool ? 'Carpool Host & Live GPS' : 'Driver & Shuttle Details'}
+                </h4>
               </div>
               <button
                 onClick={() => setShowDriverModal(false)}
-                className="p-1 rounded-full text-on-surface-variant hover:bg-surface-container-high transition-colors"
+                className="p-1 rounded-full text-on-surface-variant hover:bg-surface-container-high transition-colors cursor-pointer"
               >
                 <span className="material-symbols-outlined text-[20px]">close</span>
               </button>
@@ -756,27 +983,48 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
 
             <div className="flex flex-col gap-3 text-xs">
               <div className="flex justify-between items-center py-1">
-                <span className="text-on-surface-variant">Assigned Driver</span>
-                <span className="font-bold text-on-surface">
-                  {tripDetails?.driverName || (tripDetails as any)?.driver?.name || 'Driver not listed'}
+                <span className="text-on-surface-variant">
+                  {isCarpool ? 'Ride Host' : 'Assigned Driver'}
+                </span>
+                <span className="font-bold text-on-surface">{driverDisplayName}</span>
+              </div>
+              <div className="flex justify-between items-center py-1">
+                <span className="text-on-surface-variant">Vehicle</span>
+                <span className="font-bold text-on-surface">{vehicleDisplay}</span>
+              </div>
+              {riderStreetName && (
+                <div className="flex justify-between items-center py-1 gap-3">
+                  <span className="text-on-surface-variant shrink-0">Current Street</span>
+                  <span className="font-bold text-on-surface truncate">{riderStreetName}</span>
+                </div>
+              )}
+              <div className="flex justify-between items-center py-1">
+                <span className="text-on-surface-variant">Ride Status</span>
+                <span className="font-bold text-primary uppercase">
+                  {rideStatus.replace('_', ' ')}
                 </span>
               </div>
               <div className="flex justify-between items-center py-1">
-                <span className="text-on-surface-variant">Vehicle Registration</span>
-                <span className="font-bold text-on-surface">{tripDetails?.vehicle.plateNo || 'NC-8821'}</span>
-              </div>
-              <div className="flex justify-between items-center py-1">
-                <span className="text-on-surface-variant">Vehicle Model</span>
-                <span className="font-bold text-on-surface">
-                  {tripDetails?.vehicle.type || 'Toyota Coaster (30 Pax)'}
-                </span>
-              </div>
-              <div className="flex justify-between items-center py-1">
-                <span className="text-on-surface-variant">Safety Telematics Check</span>
-                <span className="font-bold text-primary flex items-center gap-1">
-                  <span className="material-symbols-outlined text-[14px]">verified</span>
-                  <span>Active & Verified</span>
-                </span>
+                <span className="text-on-surface-variant">Proximity Alerts</span>
+                <div className="flex items-center gap-2">
+                  <span className="font-bold text-on-surface">
+                    {proximityAlertsEnabled
+                      ? `On (≤ ${proximityRadiusM}m${pickupDistanceM !== null ? ` · now ${pickupDistanceM}m` : ''})`
+                      : 'Muted'}
+                  </span>
+                  {onNavigateToPreferences && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowDriverModal(false);
+                        onNavigateToPreferences();
+                      }}
+                      className="text-secondary font-bold underline cursor-pointer"
+                    >
+                      Configure
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 

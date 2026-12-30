@@ -1,13 +1,26 @@
+export interface SavedPlaceCoord {
+  lat: number;
+  lng: number;
+}
+
 export interface UserPreferences {
   workHub?: string;
   emergencyContact?: string;
+  emergencyContactName?: string;
+  emergencyContactPhone?: string;
+  emergencyContactEmail?: string;
   homeAddress?: string;
+  homeCoord?: SavedPlaceCoord | null;
   officeAddress?: string;
+  officeCoord?: SavedPlaceCoord | null;
+  defaultVehicle?: string;
   commuteDays?: string[];
   morningTime?: string;
   eveningTime?: string;
   transitMode?: 'shuttle' | 'carpool' | 'multimodal';
   proximityAlerts?: boolean;
+  proximityRadiusM?: number;
+  womenOnly?: boolean;
   notifications?: {
     tripUpdates?: boolean;
     passAlerts?: boolean;
@@ -57,8 +70,9 @@ export interface AuthTokens {
 }
 
 export interface ShuttleStop {
-  stopName: string;
-  seq: number;
+  name?: string;
+  stopName?: string;
+  seq?: number;
   scheduledTime?: string;
   lat: number;
   lng: number;

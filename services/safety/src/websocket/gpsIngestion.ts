@@ -10,7 +10,7 @@ const MAX_AGE_MS = 120000;
 const CLOCK_SKEW_MS = 10000;
 type Fix = z.infer<typeof LocationMessageSchema>;
 
-export async function ingest(user: AuthUser, fix: Fix) {
+export async function ingest(user: AuthUser, fix: Fix, telemetryRole: string = user.role) {
   const { tripId, lat, lng, accuracy, speed, heading, recordedAt } = fix;
   const age = Date.now() - Date.parse(recordedAt);
   if (
@@ -20,7 +20,8 @@ export async function ingest(user: AuthUser, fix: Fix) {
     accuracy > DEFAULT_DETECTOR_CONFIG.maxAccuracyMeters
   )
     return;
-  const { id: userId, companyId, role } = user;
+  const { id: userId, companyId } = user;
+  const role = telemetryRole;
   const result = await transaction(async (db) => {
     // Acquire before reading the watermark. A competing connection must see our commit.
     const trip = await db.query(

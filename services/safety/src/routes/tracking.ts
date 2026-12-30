@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { pool } from '../db/pool';
-import { loadRouteBoundary } from '../websocket/handler';
+import { loadRouteBoundary, loadLatestTripTelemetry } from '../websocket/handler';
 import { secure, canAccess } from './access';
 
 import { resolveShuttle } from '../services/shuttle';
@@ -27,12 +27,8 @@ for (const kind of ['latest', 'corridor']) {
           tripId,
           coordinates: (await loadRouteBoundary(tripId)).map(([lng, lat]) => ({ lat, lng })),
         });
-      const { rows } = await pool.query(
-        `SELECT ST_X(geom) lng,ST_Y(geom) lat, recorded_at AS "recordedAt",accuracy_m AS accuracy
-     FROM safety.tracking_points WHERE trip_id=$1 ORDER BY recorded_at DESC LIMIT 1`,
-        [tripId]
-      );
-      res.json({ tripId, location: rows[0] ?? null });
+      const snapshot = await loadLatestTripTelemetry(tripId);
+      res.json({ tripId, location: snapshot.lastLocation, lastLocation: snapshot.lastLocation, status: snapshot.tripStatus });
     })
   );
 }

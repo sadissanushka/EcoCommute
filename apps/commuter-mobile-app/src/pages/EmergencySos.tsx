@@ -1,17 +1,30 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { bookingApi, safetyApi } from '../api/client';
+import { User } from '../types';
 
 interface EmergencySosProps {
+  user?: User | null;
+  safetyTripId?: number;
   onBack: () => void;
 }
 
-export const EmergencySos: React.FC<EmergencySosProps> = ({ onBack: _onBack }) => {
+export const EmergencySos: React.FC<EmergencySosProps> = ({ user, safetyTripId, onBack: _onBack }) => {
+  const savedEmergencyContact = (
+    user?.preferences?.emergencyContact ||
+    user?.preferences?.emergencyContactPhone ||
+    user?.preferences?.emergencyContactEmail ||
+    ''
+  ).trim();
+  const savedEmergencyPhone = savedEmergencyContact.includes('@')
+    ? ''
+    : savedEmergencyContact.replace(/[^\d+]/g, '');
+  const savedEmergencyEmail = savedEmergencyContact.includes('@') ? savedEmergencyContact : '';
   const [holding, setHolding] = useState(false);
   const [progress, setProgress] = useState(0); // 0 to 100
   const [triggered, setTriggered] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
-  const [activeTripId, setActiveTripId] = useState<number | undefined>(undefined);
+  const [activeTripId, setActiveTripId] = useState<number | undefined>(safetyTripId);
   const [sosError, setSosError] = useState<string | null>(null);
   const [geoError, setGeoError] = useState<string | null>(null);
   const [coords, setCoords] = useState<{ lat: number; lng: number; accuracy?: number } | null>(null);
@@ -20,7 +33,7 @@ export const EmergencySos: React.FC<EmergencySosProps> = ({ onBack: _onBack }) =
 
   // Acquire real GPS position and active trip ID on mount
   useEffect(() => {
-    bookingApi
+    if (!safetyTripId) bookingApi
       .getMyBookings()
       .then((bookings) => {
         const active = bookings.find((b) => b.status === 'confirmed' || b.status === 'boarded');
@@ -95,7 +108,9 @@ export const EmergencySos: React.FC<EmergencySosProps> = ({ onBack: _onBack }) =
       await safetyApi.triggerSos({
         ...(activeTripId ? { tripId: activeTripId } : {}),
         ...(coords ? { lat: coords.lat, lng: coords.lng } : {}),
-        note: 'Manual commuter SOS initiated from web client',
+        note: savedEmergencyContact
+          ? `Manual commuter SOS initiated from web client (Emergency Contact: ${savedEmergencyContact})`
+          : 'Manual commuter SOS initiated from web client',
       });
       setTriggered(true);
     } catch (err: any) {
@@ -247,6 +262,38 @@ export const EmergencySos: React.FC<EmergencySosProps> = ({ onBack: _onBack }) =
             </span>
             <span className="text-[10px] text-outline">Sri Lanka (Direct)</span>
           </div>
+
+          {savedEmergencyContact && (
+            <div className="w-full bg-surface-container-lowest rounded-2xl p-3.5 shadow-sm flex items-center justify-between border border-primary/30">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-full bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-[22px]">contact_emergency</span>
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-xs font-bold text-on-surface truncate">
+                    Personal Emergency Contact
+                  </h3>
+                  <p className="text-[11px] text-outline truncate">{savedEmergencyContact}</p>
+                </div>
+              </div>
+
+              {(savedEmergencyPhone || savedEmergencyEmail) && (
+                <a
+                  href={
+                    savedEmergencyEmail
+                      ? `mailto:${savedEmergencyEmail}`
+                      : `tel:${savedEmergencyPhone}`
+                  }
+                  aria-label="Alert Personal Emergency Contact"
+                  className="w-10 h-10 rounded-full bg-primary text-on-primary flex items-center justify-center active:scale-95 shadow-md shrink-0"
+                >
+                  <span className="material-symbols-outlined text-[18px]">
+                    {savedEmergencyEmail ? 'mail' : 'call'}
+                  </span>
+                </a>
+              )}
+            </div>
+          )}
 
           {/* Police & Ambulance Card */}
           <div className="w-full bg-surface-container-lowest rounded-2xl p-3.5 shadow-sm flex items-center justify-between border border-outline-variant/30">

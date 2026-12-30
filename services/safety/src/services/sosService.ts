@@ -89,7 +89,11 @@ export class SosService {
 
   private async notify({ userId, id, tripId, lat, lng }: SosEvent) {
     const result = await pool.query(
-      'SELECT emergency_contact_email FROM safety.safety_preferences WHERE user_id=$1',
+      `SELECT COALESCE(NULLIF(sp.emergency_contact_email,''),
+        NULLIF(u.preferences_json->>'emergencyContactEmail',''),
+        CASE WHEN (u.preferences_json->>'emergencyContact') LIKE '%@%'
+          THEN u.preferences_json->>'emergencyContact' END) AS emergency_contact_email
+       FROM core.users u LEFT JOIN safety.safety_preferences sp ON sp.user_id=u.id WHERE u.id=$1`,
       [userId]
     );
     const to = result.rows[0]?.emergency_contact_email;

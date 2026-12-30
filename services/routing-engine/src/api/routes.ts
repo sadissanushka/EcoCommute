@@ -1,4 +1,5 @@
-import {EligibilityError} from '../matching/eligibility.js';
+import { EligibilityError } from '../matching/eligibility.js';
+import crypto from 'crypto';
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { RoadGraph } from '../graph/graph.js';
@@ -41,13 +42,30 @@ export function createRouter(graph: RoadGraph): Router {
     type: z.enum(['offer', 'request']),
     userId: z.string().min(1).optional(),
     userName: z.string().max(120).optional(),
+    originName: z.string().max(160).optional(),
+    destinationName: z.string().max(160).optional(),
     origin: LatLngPointSchema,
     destination: LatLngPointSchema,
     timeWindowStart: z.string().optional(),
     timeWindowEnd: z.string().optional(),
+    recurring: z.boolean().optional(),
     womenOnly: z.boolean().optional().default(false),
     seats: z.number().int().positive().max(12).optional().default(1),
     vehicle: z.string().max(120).optional(),
+  });
+
+  const JoinRideOfferSchema = z.object({
+    userName: z.string().max(120).optional(),
+    originName: z.string().max(160).optional(),
+    destinationName: z.string().max(160).optional(),
+    origin: LatLngPointSchema.optional(),
+    destination: LatLngPointSchema.optional(),
+    seats: z.number().int().positive().max(6).optional().default(1),
+    womenOnly: z.boolean().optional(),
+  });
+
+  const UpdateCarpoolStatusSchema = z.object({
+    status: z.enum(['boarding', 'in_progress', 'completed']),
   });
 
   const MultiStopSchema = z.object({
@@ -219,67 +237,215 @@ export function createRouter(graph: RoadGraph): Router {
   }
   router.post('/rides', requireAuth, requireVerified, async (req: Request, res: Response) => {
     try {
-      const parseResult = RideOfferSchema.safeParse(req.body);
-      if (!parseResult.success) {
-        res.status(400).json({ error: 'Invalid ride submission', details: parseResult.error.format() });
-        return;
-      }
-
-      const data = parseResult.data;
-      const authenticatedUserId = String(req.user!.userId);
-      const id = ''; // Assigned by PostgreSQL
-
-      if (data.type === 'offer') {
-        const womenOnlyResolved = await matcher.resolveWomenOnlyPreference(
-          authenticatedUserId,
-          data.womenOnly
-        );
-        const offer = {
-          id,
-          userId: authenticatedUserId,
-          userName: data.userName || 'Corporate Driver',
-          origin: data.origin,
-          destination: data.destination,
-          timeWindowStart: data.timeWindowStart || '08:00 AM',
-          womenOnly: womenOnlyResolved,
-          seatsAvailable: data.seats,
-          vehicle: data.vehicle || 'Standard Vehicle',
-        };
-        await matcher.persistOfferToDb(offer);
-        res.status(201).json({ message: 'Ride offer published successfully', data: offer });
-      } else {
-        const womenOnlyResolved = await matcher.resolveWomenOnlyPreference(
-          authenticatedUserId,
-          data.womenOnly
-        );
-        const request = {
-          id,
-          userId: authenticatedUserId,
-          userName: data.userName || 'Commuter Employee',
-          origin: data.origin,
-          destination: data.destination,
-          timeWindowStart: data.timeWindowStart || '08:00 AM',
-          womenOnly: womenOnlyResolved,
-          seatsNeeded: data.seats,
-        };
-        await matcher.persistRequestToDb(request);
-        res.status(201).json({ message: 'Ride request published successfully', data: request });
-      }
-    } catch (error) {
-      matchingError(res, error);
+    const parseResult = RideOfferSchema.safeParse(req.body);
+    if (!parseResult.success) {
+      res.status(400).json({ error: 'Invalid ride submission', details: parseResult.error.format() });
+      return;
     }
+
+    const data = parseResult.data;
+    const authenticatedUserId = String(req.user!.userId);
+    const id = `${data.type}-${crypto.randomUUID()}`;
+
+    if (data.type === 'offer') {
+      const womenOnlyResolved = await matcher.resolveWomenOnlyPreference(authenticatedUserId, data.womenOnly);
+      const offer = await matcher.persistOfferToDb({
+        id,
+        userId: authenticatedUserId,
+        userName: data.userName || 'Corporate Driver',
+        originName: data.originName,
+        destinationName: data.destinationName,
+        origin: data.origin,
+        destination: data.destination,
+        timeWindowStart: data.timeWindowStart || '08:00 AM',
+        recurring: data.recurring,
+        womenOnly: womenOnlyResolved,
+        seatsAvailable: data.seats,
+        seatsTotal: data.seats,
+        vehicle: data.vehicle || 'Corporate Carpool Sedan',
+      });
+      res.status(201).json({ message: 'Ride offer published successfully', data: offer });
+    } else {
+      const womenOnlyResolved = await matcher.resolveWomenOnlyPreference(authenticatedUserId, data.womenOnly);
+      const request = await matcher.persistRequestToDb({
+        id,
+        userId: authenticatedUserId,
+        userName: data.userName || 'Commuter Employee',
+        originName: data.originName,
+        destinationName: data.destinationName,
+        origin: data.origin,
+        destination: data.destination,
+        timeWindowStart: data.timeWindowStart || '08:00 AM',
+        womenOnly: womenOnlyResolved,
+        seatsNeeded: data.seats,
+      });
+      res.status(201).json({ message: 'Ride request published successfully', data: request });
+    }
+    } catch (error) { matchingError(res, error); }
   });
 
   router.get('/rides', requireAuth, requireVerified, async (req: Request, res: Response) => {
     try {
-      const view = await matcher.eligibleSnapshot(String(req.user!.userId));
-      res.json({
-        offers: view.getPublicOffers(),
-        requests: view.getPublicRequests(),
-      });
-    } catch (error) {
-      matchingError(res, error);
+    await matcher.syncTripStatusesFromDb();
+    const uid = String(req.user!.userId);
+    const view = await matcher.eligibleSnapshot(String(req.user!.userId));
+    const publicOffers = view.getPublicOffers();
+    const publicRequests = view.getPublicRequests();
+    const myOffers = publicOffers.filter((o) => String(o.userId) === uid);
+    const myMatches = view.getConfirmedMatchesForUser(uid);
+
+    res.json({
+      offers: publicOffers,
+      requests: publicRequests,
+      myOffers,
+      myMatches,
+    });
+    } catch (error) { matchingError(res, error); }
+  });
+
+  // 3b. Direct 1-click Join on a Published Carpool Offer
+  router.post('/rides/:offerId/join', requireAuth, requireVerified, async (req: Request, res: Response) => {
+    try {
+    const { offerId } = req.params;
+    const view = await matcher.eligibleSnapshot(String(req.user!.userId));
+    const offer = view.getOfferById(offerId);
+    if (!offer) {
+      res.status(404).json({ error: { code: 'OFFER_NOT_FOUND', message: 'Published ride offer not found' } });
+      return;
     }
+
+    const authenticatedUserId = String(req.user!.userId);
+    if (String(offer.userId) === authenticatedUserId) {
+      res.status(400).json({
+        error: {
+          code: 'CANNOT_JOIN_OWN_RIDE',
+          message: 'You published this ride offer. Switch to another passenger account to join it, or click Start Ride to begin driving.',
+        },
+      });
+      return;
+    }
+
+    const parseResult = JoinRideOfferSchema.safeParse(req.body || {});
+    if (!parseResult.success) {
+      res.status(400).json({ error: 'Invalid join parameters', details: parseResult.error.format() });
+      return;
+    }
+
+    const data = parseResult.data;
+    const reqOrigin = data.origin || offer.origin;
+    const reqDest = data.destination || offer.destination;
+    const womenOnlyFlag =
+      data.womenOnly !== undefined
+        ? data.womenOnly
+        : Boolean(offer.womenOnly) || (await matcher.resolveWomenOnlyPreference(authenticatedUserId, false));
+
+    // Reuse existing request by same user for same offer if already confirmed
+    const existingUserMatches = matcher.getConfirmedMatchesForUser(authenticatedUserId);
+    const alreadyJoined = existingUserMatches.find(
+      (m) => m.offerId === offerId && m.riderUserId === authenticatedUserId
+    );
+    if (alreadyJoined) {
+      res.status(200).json({
+        message: 'You have already joined this carpool ride.',
+        match: alreadyJoined,
+        tripId: alreadyJoined.tripId ?? offer.tripId,
+        routeBoundaryPublished: true,
+      });
+      return;
+    }
+
+    const requestObj = await matcher.persistRequestToDb({
+      id: `request-${crypto.randomUUID()}`,
+      userId: authenticatedUserId,
+      userName: data.userName || undefined,
+      originName: data.originName || (data.origin ? undefined : offer.originName),
+      destinationName: data.destinationName || (data.destination ? undefined : offer.destinationName),
+      origin: reqOrigin,
+      destination: reqDest,
+      timeWindowStart: offer.timeWindowStart || '08:00 AM',
+      womenOnly: womenOnlyFlag,
+      seatsNeeded: data.seats,
+    });
+
+    const confirmed = await matcher.confirmMatch(offer.id, requestObj.id, offer.tripId, authenticatedUserId);
+    if (!confirmed) {
+      res.status(422).json({
+        error: {
+          code: 'MATCH_CONSTRAINTS_VIOLATED',
+          message:
+            (offer.seatsAvailable ?? 0) < data.seats
+              ? 'Not enough seats remaining on this carpool ride.'
+              : 'Pickup/drop-off exceeds the 2,500m detour limit or women-only preference does not match.',
+        },
+      });
+      return;
+    }
+
+    res.status(200).json({
+      message: 'Joined carpool ride! You can track the rider live as soon as the ride starts.',
+      match: confirmed.match,
+      tripId: confirmed.tripId,
+      routeBoundaryPublished: confirmed.routeBoundaryPublished,
+    });
+    } catch (error) { matchingError(res, error); }
+  });
+
+  // 3c. Carpool Trip Details & Lifecycle Status Transition (Start Ride / Complete Ride)
+  router.get('/rides/trips/:tripId', requireAuth, requireVerified, async (req: Request, res: Response) => {
+    try {
+    const tripId = parseInt(req.params.tripId, 10);
+    if (!Number.isInteger(tripId) || tripId <= 0) {
+      res.status(400).json({ error: { code: 'INVALID_TRIP_ID', message: 'Valid integer tripId is required' } });
+      return;
+    }
+    const access = await pool.query(`SELECT 1 FROM core.trips t JOIN core.users u ON u.id=$2
+      AND u.company_id=t.company_id AND u.corporate_verified
+      WHERE t.id=$1 AND t.kind='carpool' AND (u.role='admin' OR t.driver_user_id=u.id
+      OR EXISTS(SELECT FROM core.trip_participants WHERE trip_id=t.id AND user_id=u.id))`,
+      [tripId, req.user!.userId]);
+    if (!access.rowCount) return res.sendStatus(404);
+    const details = await matcher.getCarpoolTripDetails(tripId);
+    if (!details) {
+      res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Carpool trip not found' } });
+      return;
+    }
+    res.status(200).json({ trip: details });
+    } catch (error) { matchingError(res, error); }
+  });
+
+  router.patch('/rides/trips/:tripId/status', requireAuth, requireVerified, async (req: Request, res: Response) => {
+    try {
+    const tripId = parseInt(req.params.tripId, 10);
+    if (!Number.isInteger(tripId) || tripId <= 0) {
+      res.status(400).json({ error: { code: 'INVALID_TRIP_ID', message: 'Valid integer tripId is required' } });
+      return;
+    }
+    const parsed = UpdateCarpoolStatusSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'status must be boarding, in_progress, or completed' } });
+      return;
+    }
+
+    const access = await pool.query(`SELECT 1 FROM core.trips t JOIN core.users u ON u.id=$2
+      AND u.company_id=t.company_id AND u.corporate_verified
+      WHERE t.id=$1 AND t.kind='carpool' AND (u.role='admin' OR t.driver_user_id=u.id)`,
+      [tripId, req.user!.userId]);
+    if (!access.rowCount) return res.sendStatus(403);
+    const result = await matcher.updateCarpoolTripStatus(
+      tripId,
+      Number(req.user!.userId),
+      req.user!.role,
+      parsed.data.status
+    );
+    if (!result.ok) {
+      res.status(result.status).json({ error: { code: 'CARPOOL_STATUS_ERROR', message: result.message } });
+      return;
+    }
+    res.status(200).json({
+      message: `Carpool ride is now ${result.trip.status.replace('_', ' ')}`,
+      trip: result.trip,
+    });
+    } catch (error) { matchingError(res, error); }
   });
 
   // 4. /matches endpoint — Ranked Candidate Matches with Detour Limit (Step 3.3 & 3.4)
@@ -340,6 +506,13 @@ export function createRouter(graph: RoadGraph): Router {
           return;
         }
 
+        if (req.query.mine === 'true') {
+          const confirmed = view.getConfirmedMatchesForUser(actor);
+          const candidates = view.getRequests().filter(r => r.userId === actor)
+            .flatMap(r => view.findMatchesForRequest(r.id));
+          const unique = new Map([...confirmed, ...candidates].map(m => [`${m.offerId}:${m.requestId}`, m]));
+          return res.json({ matches: [...unique.values()], matchesCount: unique.size });
+        }
         // Default: Return matches for all active requests
         const allMatches = view
           .getRequests()

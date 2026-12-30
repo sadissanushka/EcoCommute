@@ -55,7 +55,7 @@ services:
       SAFETY_SERVICE_URL: http://safety-service:4400
       ANALYTICS_SERVICE_URL: http://analytics-service:8085
       NODE_ENV: ${NODE_ENV:-production}
-      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:3005,http://127.0.0.1:3005}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:3005,http://127.0.0.1:3005,http://localhost,https://localhost,capacitor://localhost}
     ports:
       - "127.0.0.1:18080:8080"
     healthcheck:
@@ -84,7 +84,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-change-me}
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-dev-only-refresh-secret-change-me}
       NODE_ENV: ${NODE_ENV:-production}
-      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:3005,http://127.0.0.1:3005}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:3005,http://127.0.0.1:3005,http://localhost,https://localhost,capacitor://localhost}
     ports:
       - "127.0.0.1:3001:3001"
     healthcheck:
@@ -113,7 +113,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-change-me}
       PASS_TOKEN_SECRET: ${PASS_TOKEN_SECRET:-dev-only-pass-secret-change-me}
       NODE_ENV: ${NODE_ENV:-production}
-      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:3005,http://127.0.0.1:3005}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:3005,http://127.0.0.1:3005,http://localhost,https://localhost,capacitor://localhost}
     ports:
       - "127.0.0.1:3002:3002"
     healthcheck:
@@ -141,7 +141,7 @@ services:
       DB_NAME: ${POSTGRES_DB:-corporate_shuttle}
       JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-change-me}
       NODE_ENV: ${NODE_ENV:-production}
-      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:3005,http://127.0.0.1:3005}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:3005,http://127.0.0.1:3005,http://localhost,https://localhost,capacitor://localhost}
     ports:
       - "127.0.0.1:13000:3000"
     healthcheck:

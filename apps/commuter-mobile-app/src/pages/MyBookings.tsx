@@ -1,16 +1,28 @@
-import React, { useEffect, useState } from 'react';
-import { bookingApi } from '../api/client';
+import React, { useEffect, useState, useCallback } from 'react';
+import { bookingApi, routingApi, RideMatchItem, RideOfferItem } from '../api/client';
 import { MyBooking, WaitlistEntry, User, getAvatarInitials } from '../types';
 
 interface MyBookingsProps {
   user?: User | null;
   onBack: () => void;
   onNavigateToFindShuttle?: () => void;
+  onNavigateToCarpool?: () => void;
+  onTrackTrip?: (tripId: number, kind?: 'shuttle' | 'carpool') => void;
+  onStartCarpoolNav?: (tripId: number) => void;
 }
 
-export const MyBookings: React.FC<MyBookingsProps> = ({ user, onBack, onNavigateToFindShuttle }) => {
+export const MyBookings: React.FC<MyBookingsProps> = ({
+  user,
+  onBack,
+  onNavigateToFindShuttle,
+  onNavigateToCarpool,
+  onTrackTrip,
+  onStartCarpoolNav,
+}) => {
   const [bookings, setBookings] = useState<MyBooking[]>([]);
   const [waitlists, setWaitlists] = useState<WaitlistEntry[]>([]);
+  const [myCarpoolMatches, setMyCarpoolMatches] = useState<RideMatchItem[]>([]);
+  const [myPublishedOffers, setMyPublishedOffers] = useState<RideOfferItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [cancellingId, setCancellingId] = useState<number | null>(null);
@@ -24,27 +36,40 @@ export const MyBookings: React.FC<MyBookingsProps> = ({ user, onBack, onNavigate
   >(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const loadData = async () => {
-    setLoading(true);
-    setError(null);
+  const currentUserId = String(user?.id || '');
+
+  const loadData = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
 
     try {
-      const [bookingsRes, waitlistRes] = await Promise.all([
+      const [bookingsRes, waitlistRes, ridesRes] = await Promise.all([
         bookingApi.getMyBookings(),
         bookingApi.getMyWaitlist(),
+        routingApi.getRides(),
       ]);
       setBookings(bookingsRes);
       setWaitlists(waitlistRes);
+      setMyPublishedOffers(ridesRes.myOffers || []);
+      setMyCarpoolMatches(
+        (ridesRes.myMatches || []).filter((m) => String(m.riderUserId) === currentUserId)
+      );
     } catch (err: any) {
-      setError(err.message || 'Unable to load your bookings and waitlist entries.');
+      if (!silent) {
+        setError(err.message || 'Unable to load your bookings and carpool rides.');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
-  };
+  }, [currentUserId]);
 
   useEffect(() => {
     loadData();
-  }, []);
+    const poll = setInterval(() => loadData(true), 6000);
+    return () => clearInterval(poll);
+  }, [loadData]);
 
   const handleCancelBooking = (booking: MyBooking) => {
     setConfirmAction({ type: 'cancel-booking', booking });
@@ -126,6 +151,8 @@ export const MyBookings: React.FC<MyBookingsProps> = ({ user, onBack, onNavigate
     switch (status.toLowerCase()) {
       case 'confirmed':
         return 'bg-emerald-100 text-emerald-800 border-emerald-300';
+      case 'in_progress':
+        return 'bg-emerald-600 text-white border-emerald-700';
       case 'cancelled':
         return 'bg-red-100 text-red-800 border-red-300';
       case 'waiting':
@@ -139,14 +166,20 @@ export const MyBookings: React.FC<MyBookingsProps> = ({ user, onBack, onNavigate
     }
   };
 
-  const hasItems = bookings.length > 0 || waitlists.length > 0;
+  const hasItems =
+    bookings.length > 0 ||
+    waitlists.length > 0 ||
+    myCarpoolMatches.length > 0 ||
+    myPublishedOffers.length > 0;
 
   return (
     <main className="min-h-screen bg-surface px-4 pt-5 pb-28 max-w-lg mx-auto font-sans">
       {/* Page Header */}
       <div className="mb-5">
-        <h1 className="text-xl font-bold text-on-surface">My Bookings & Waitlists</h1>
-        <p className="text-xs text-outline">Manage your shuttle reservations and queue positions</p>
+        <h1 className="text-xl font-bold text-on-surface">My Rides &amp; Bookings</h1>
+        <p className="text-xs text-outline">
+          Manage your shuttle reservations, matched carpools, and live tracking
+        </p>
       </div>
 
       {/* Account Ownership Banner */}
@@ -158,7 +191,9 @@ export const MyBookings: React.FC<MyBookingsProps> = ({ user, onBack, onNavigate
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <span className="font-bold text-sm text-on-surface">{user.fullName || 'Authenticated Employee'}</span>
+                <span className="font-bold text-sm text-on-surface">
+                  {user.fullName || 'Authenticated Employee'}
+                </span>
                 <span className="text-[10px] bg-primary/10 text-primary font-bold px-2 py-0.5 rounded-full">
                   Employee #{user.id}
                 </span>
@@ -167,8 +202,10 @@ export const MyBookings: React.FC<MyBookingsProps> = ({ user, onBack, onNavigate
             </div>
           </div>
           <div className="text-right">
-            <span className="text-xs font-bold text-primary">{bookings.length}</span>
-            <span className="block text-[10px] text-outline uppercase font-semibold">Reservations</span>
+            <span className="text-xs font-bold text-primary">
+              {bookings.length + myCarpoolMatches.length + myPublishedOffers.length}
+            </span>
+            <span className="block text-[10px] text-outline uppercase font-semibold">Total Rides</span>
           </div>
         </div>
       )}
@@ -187,7 +224,7 @@ export const MyBookings: React.FC<MyBookingsProps> = ({ user, onBack, onNavigate
           <span>{error}</span>
           <button
             type="button"
-            onClick={loadData}
+            onClick={() => loadData()}
             className="font-bold underline cursor-pointer ml-2"
           >
             Retry
@@ -201,35 +238,192 @@ export const MyBookings: React.FC<MyBookingsProps> = ({ user, onBack, onNavigate
           <span className="material-symbols-outlined text-3xl text-primary animate-spin">
             progress_activity
           </span>
-          <p className="mt-2 text-sm text-outline">Loading your bookings...</p>
+          <p className="mt-2 text-sm text-outline">Loading your rides &amp; bookings...</p>
         </div>
       )}
 
       {/* Empty State */}
       {!loading && !error && !hasItems && (
-        <div className="bg-white rounded-2xl p-8 text-center shadow-sm border border-outline-variant/30">
+        <div className="bg-white rounded-2xl p-8 text-center shadow-sm border border-outline-variant/30 space-y-3">
           <span className="material-symbols-outlined text-5xl text-outline">event_seat</span>
-          <h2 className="mt-3 font-bold text-on-surface">No active bookings or waitlists</h2>
-          <p className="mt-1 text-sm text-outline">
-            Your shuttle reservations and waitlist status will appear here after booking a ride.
+          <h2 className="font-bold text-on-surface">No active bookings or carpools</h2>
+          <p className="text-sm text-outline">
+            Reserve a corporate shuttle seat or match with a colleague&apos;s carpool ride.
           </p>
-          <button
-            type="button"
-            onClick={onNavigateToFindShuttle || onBack}
-            className="mt-5 px-5 py-2.5 rounded-xl bg-primary text-on-primary text-sm font-bold shadow-md hover:brightness-110 cursor-pointer"
-          >
-            Find a Shuttle
-          </button>
+          <div className="flex items-center justify-center gap-2 pt-2">
+            <button
+              type="button"
+              onClick={onNavigateToFindShuttle || onBack}
+              className="px-4 py-2.5 rounded-xl bg-primary text-on-primary text-xs font-bold shadow-md cursor-pointer"
+            >
+              Find a Shuttle
+            </button>
+            {onNavigateToCarpool && (
+              <button
+                type="button"
+                onClick={onNavigateToCarpool}
+                className="px-4 py-2.5 rounded-xl bg-secondary text-on-secondary text-xs font-bold shadow-md cursor-pointer"
+              >
+                Carpool Match
+              </button>
+            )}
+          </div>
         </div>
       )}
 
       {!loading && hasItems && (
         <div className="space-y-6">
-          {/* Active Waitlist Section (M2-05) */}
+          {/* Matched Carpool Rides (As Passenger) */}
+          {myCarpoolMatches.length > 0 && (
+            <div className="space-y-3">
+              <div className="flex items-center gap-2">
+                <span className="material-symbols-outlined text-secondary text-[20px]">
+                  diversity_3
+                </span>
+                <h2 className="text-sm font-bold text-on-surface uppercase tracking-wider">
+                  Matched Carpool Rides ({myCarpoolMatches.length})
+                </h2>
+              </div>
+
+              {myCarpoolMatches.map((m) => {
+                const isLive = m.tripStatus === 'in_progress';
+                return (
+                  <div
+                    key={`${m.offerId}-${m.requestId}`}
+                    className={`bg-white rounded-2xl p-4 shadow-sm border flex flex-col gap-3 ${
+                      isLive ? 'border-emerald-500 ring-2 ring-emerald-500/15' : 'border-outline-variant/30'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <span className="text-[10px] font-mono font-bold text-primary">
+                          CARPOOL #{m.tripId || '—'}
+                        </span>
+                        <h3 className="font-bold text-sm text-on-surface mt-0.5">
+                          Driver: {m.driverName || 'Colleague Host'}
+                        </h3>
+                        <p className="text-xs text-on-surface-variant mt-0.5">
+                          {m.riderOriginName || m.originName} →{' '}
+                          {m.riderDestinationName || m.destinationName}
+                        </p>
+                      </div>
+
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${getStatusBadge(
+                          m.tripStatus || 'confirmed'
+                        )}`}
+                      >
+                        {isLive ? 'LIVE · EN ROUTE' : m.tripStatus || 'Confirmed'}
+                      </span>
+                    </div>
+
+                    <div className="text-xs text-outline bg-surface-container-lowest p-2.5 rounded-xl flex items-center justify-between">
+                      <span>{m.driverVehicle || 'Corporate Carpool'}</span>
+                      <span className="font-bold text-emerald-700">
+                        {m.overlapPct}% overlap · -{m.co2SavedKg} kg CO₂
+                      </span>
+                    </div>
+
+                    {m.tripId && onTrackTrip && (
+                      <button
+                        type="button"
+                        onClick={() => onTrackTrip(m.tripId!, 'carpool')}
+                        className={`w-full py-2.5 rounded-xl text-xs font-bold cursor-pointer flex items-center justify-center gap-1.5 ${
+                          isLive
+                            ? 'bg-emerald-600 text-white shadow-md'
+                            : 'bg-primary text-on-primary'
+                        }`}
+                      >
+                        <span className="material-symbols-outlined text-[16px]">radar</span>
+                        <span>
+                          {isLive ? 'Rider Started · View Live Location' : 'Open Live Tracking'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Published Carpool Offers (As Host / Driver) */}
+          {myPublishedOffers.length > 0 && (
+            <div className="space-y-3">
+              <div className="flex items-center gap-2">
+                <span className="material-symbols-outlined text-primary text-[20px]">
+                  directions_car
+                </span>
+                <h2 className="text-sm font-bold text-on-surface uppercase tracking-wider">
+                  My Published Carpools ({myPublishedOffers.length})
+                </h2>
+              </div>
+
+              {myPublishedOffers.map((offer) => {
+                const isLive = offer.tripStatus === 'in_progress';
+                const isDone = offer.tripStatus === 'completed';
+                return (
+                  <div
+                    key={offer.id}
+                    className="bg-white rounded-2xl p-4 shadow-sm border border-outline-variant/30 flex flex-col gap-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <span className="text-[10px] font-mono font-bold text-primary">
+                          HOST TRIP #{offer.tripId || '—'} · {offer.timeWindowStart}
+                        </span>
+                        <h3 className="font-bold text-sm text-on-surface mt-0.5">
+                          {offer.originName} → {offer.destinationName}
+                        </h3>
+                        <p className="text-xs text-on-surface-variant mt-0.5">
+                          {offer.matchedRiders?.length || 0} matched passenger(s) ·{' '}
+                          {offer.seatsAvailable} seat(s) left
+                        </p>
+                      </div>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${getStatusBadge(
+                          offer.tripStatus || 'scheduled'
+                        )}`}
+                      >
+                        {isLive ? 'Sharing GPS' : offer.tripStatus || 'scheduled'}
+                      </span>
+                    </div>
+
+                    {!isDone && offer.tripId && onStartCarpoolNav && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!isLive) {
+                            await routingApi
+                              .updateCarpoolTripStatus(offer.tripId!, 'in_progress')
+                              .catch(() => {});
+                          }
+                          onStartCarpoolNav(offer.tripId!);
+                        }}
+                        className="w-full py-2.5 rounded-xl bg-primary text-on-primary text-xs font-bold cursor-pointer flex items-center justify-center gap-1.5"
+                      >
+                        <span className="material-symbols-outlined text-[16px]">
+                          {isLive ? 'navigation' : 'play_arrow'}
+                        </span>
+                        <span>
+                          {isLive
+                            ? 'Open Live Navigation (Sharing GPS)'
+                            : 'Start Ride & Share Live Location'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Active Waitlist Section */}
           {waitlists.length > 0 && (
             <div className="space-y-3">
               <div className="flex items-center gap-2">
-                <span className="material-symbols-outlined text-amber-600 text-[20px]">hourglass_top</span>
+                <span className="material-symbols-outlined text-amber-600 text-[20px]">
+                  hourglass_top
+                </span>
                 <h2 className="text-sm font-bold text-on-surface uppercase tracking-wider">
                   Active Waitlist ({waitlists.length})
                 </h2>
@@ -259,9 +453,12 @@ export const MyBookings: React.FC<MyBookingsProps> = ({ user, onBack, onNavigate
                   </div>
 
                   <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-outline bg-surface-container-lowest p-2.5 rounded-xl">
-                    <span>👥 Party Size: <strong>{w.partySize} rider(s)</strong></span>
-                    <span>🕒 Departure: <strong>{formatDate(w.departAt || '')}</strong></span>
-                    <span>🚐 Vehicle: <strong>{w.vehicleType || 'Shuttle'}</strong></span>
+                    <span>
+                      Party Size: <strong>{w.partySize} rider(s)</strong>
+                    </span>
+                    <span>
+                      Departure: <strong>{formatDate(w.departAt || '')}</strong>
+                    </span>
                   </div>
 
                   <div className="flex items-center justify-between pt-1">
@@ -282,11 +479,13 @@ export const MyBookings: React.FC<MyBookingsProps> = ({ user, onBack, onNavigate
             </div>
           )}
 
-          {/* Bookings Section */}
+          {/* Shuttle Bookings Section */}
           {bookings.length > 0 && (
             <div className="space-y-3">
               <div className="flex items-center gap-2">
-                <span className="material-symbols-outlined text-primary text-[20px]">confirmation_number</span>
+                <span className="material-symbols-outlined text-primary text-[20px]">
+                  confirmation_number
+                </span>
                 <h2 className="text-sm font-bold text-on-surface uppercase tracking-wider">
                   Shuttle Bookings ({bookings.length})
                 </h2>
@@ -294,6 +493,7 @@ export const MyBookings: React.FC<MyBookingsProps> = ({ user, onBack, onNavigate
 
               {bookings.map((booking) => {
                 const isConfirmed = booking.status.toLowerCase() === 'confirmed';
+                const isBoarded = booking.status.toLowerCase() === 'boarded';
                 const isCancelled = booking.status.toLowerCase() === 'cancelled';
 
                 return (
@@ -307,11 +507,6 @@ export const MyBookings: React.FC<MyBookingsProps> = ({ user, onBack, onNavigate
                           <span className="text-[10px] font-mono font-bold text-primary">
                             #EC-{booking.id}
                           </span>
-                          {booking.userId && (
-                            <span className="text-[9px] font-semibold text-outline bg-surface-container-high px-1.5 py-0.5 rounded">
-                              Owner: User #{booking.userId}
-                            </span>
-                          )}
                         </div>
                         <h3 className="font-bold text-sm text-on-surface mt-0.5">
                           {booking.routeName || `Trip #${booking.tripId}`}
@@ -333,7 +528,9 @@ export const MyBookings: React.FC<MyBookingsProps> = ({ user, onBack, onNavigate
                     {/* Booking Details */}
                     <div className="grid grid-cols-2 gap-2 text-xs text-outline bg-surface-container-lowest p-2.5 rounded-xl">
                       <div>
-                        <span className="block text-[10px] uppercase font-semibold text-outline">Seats Assigned</span>
+                        <span className="block text-[10px] uppercase font-semibold text-outline">
+                          Seats Assigned
+                        </span>
                         <span className="font-bold text-on-surface text-sm">
                           {booking.seats && booking.seats.length > 0
                             ? booking.seats.map((s) => s.label).join(', ')
@@ -341,8 +538,12 @@ export const MyBookings: React.FC<MyBookingsProps> = ({ user, onBack, onNavigate
                         </span>
                       </div>
                       <div>
-                        <span className="block text-[10px] uppercase font-semibold text-outline">Party Size</span>
-                        <span className="font-bold text-on-surface text-sm">{booking.partySize} person(s)</span>
+                        <span className="block text-[10px] uppercase font-semibold text-outline">
+                          Party Size
+                        </span>
+                        <span className="font-bold text-on-surface text-sm">
+                          {booking.partySize} person(s)
+                        </span>
                       </div>
                       <div className="col-span-2 pt-1 border-t border-outline-variant/20">
                         <span className="text-[11px]">Departure: {formatDate(booking.departAt)}</span>
@@ -351,6 +552,17 @@ export const MyBookings: React.FC<MyBookingsProps> = ({ user, onBack, onNavigate
 
                     {/* Actions */}
                     <div className="flex justify-end gap-2 pt-1">
+                      {(isConfirmed || isBoarded) && onTrackTrip && (
+                        <button
+                          type="button"
+                          onClick={() => onTrackTrip(booking.tripId, 'shuttle')}
+                          className="px-3 py-1.5 rounded-xl bg-primary text-on-primary text-xs font-bold cursor-pointer flex items-center gap-1"
+                        >
+                          <span className="material-symbols-outlined text-[15px]">radar</span>
+                          <span>Track Live</span>
+                        </button>
+                      )}
+
                       {isConfirmed && (
                         <button
                           type="button"
@@ -386,7 +598,9 @@ export const MyBookings: React.FC<MyBookingsProps> = ({ user, onBack, onNavigate
         <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl p-5 max-w-sm w-full border border-slate-200 flex flex-col gap-3">
             <h3 className="text-base font-bold text-slate-900">
-              {confirmAction.type === 'cancel-booking' ? 'Cancel Shuttle Reservation' : 'Withdraw from Waitlist'}
+              {confirmAction.type === 'cancel-booking'
+                ? 'Cancel Shuttle Reservation'
+                : 'Withdraw from Waitlist'}
             </h3>
             <p className="text-xs text-slate-600">
               {confirmAction.type === 'cancel-booking'

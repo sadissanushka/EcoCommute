@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">EcoCommute</string>
+    <string name="title_activity_main">EcoCommute</string>
+    <string name="package_name">com.ecocommute.mobile</string>
+    <string name="custom_url_scheme">com.ecocommute.mobile</string>
+</resources>

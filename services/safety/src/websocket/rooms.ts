@@ -42,6 +42,12 @@ export class RoomManager {
     return !!result.rowCount;
   }
 
+  public async resolveTripRole(tripId: number, user: AuthUser): Promise<'driver' | 'admin' | 'rider' | null> {
+    if (!(await this.authorizeTripJoin(tripId, user))) return null;
+    if (user.role === 'admin') return 'admin';
+    return (await this.authorizeTripJoin(tripId, user, true)) ? 'driver' : 'rider';
+  }
+
   public joinRoom(roomName: string, socket: ConnectedSocket): void {
     if (!this.rooms.has(roomName)) {
       this.rooms.set(roomName, new Set());
@@ -132,6 +138,7 @@ export class RoomManager {
     const list = this.tripParticipantsCache.get(tripId)!;
     const existing = list.find((p) => p.userId === userId);
     if (existing) {
+      existing.role = role;
       existing.lastLocation = location;
     } else {
       list.push({ userId, role, lastLocation: location });

@@ -15,13 +15,35 @@ export class RoadGraph {
   public nodes: Map<string, LatLng> = new Map();
   public adjacency: Map<string, GraphNeighbor[]> = new Map();
   public reverseAdjacency: Map<string, GraphNeighbor[]> = new Map();
+  private spatialGrid: Map<string, string[]> = new Map();
+  private static readonly GRID_CELL_DEG = 0.01; // ~1.1 km bucket
 
   constructor() {
     RoadGraph.activeInstance = this;
   }
 
+  private static gridKey(latIdx: number, lngIdx: number): string {
+    return `${latIdx}:${lngIdx}`;
+  }
+
+  private clearAll(): void {
+    this.nodes.clear();
+    this.adjacency.clear();
+    this.reverseAdjacency.clear();
+    this.spatialGrid.clear();
+  }
+
   public addNode(node: RoadNode): void {
     this.nodes.set(node.id, { lat: node.lat, lng: node.lng });
+    const latIdx = Math.floor(node.lat / RoadGraph.GRID_CELL_DEG);
+    const lngIdx = Math.floor(node.lng / RoadGraph.GRID_CELL_DEG);
+    const key = RoadGraph.gridKey(latIdx, lngIdx);
+    const bucket = this.spatialGrid.get(key);
+    if (bucket) {
+      bucket.push(node.id);
+    } else {
+      this.spatialGrid.set(key, [node.id]);
+    }
     if (!this.adjacency.has(node.id)) {
       this.adjacency.set(node.id, []);
     }
@@ -117,9 +139,7 @@ export class RoadGraph {
         throw new Error('road_nodes table is empty in PostgreSQL');
       }
 
-      this.nodes.clear();
-      this.adjacency.clear();
-      this.reverseAdjacency.clear();
+      this.clearAll();
       for (const row of nodesRes.rows) {
         this.addNode({
           id: String(row.id),
@@ -145,43 +165,94 @@ export class RoadGraph {
       console.log(`[Graph] Graph ready: ${this.nodeCount} nodes, ${this.edgeCount} directed edges.`);
     } catch (err) {
       console.warn('[Graph] PostGIS load unavailable or empty. Loading Colombo arterial seed network into memory...', err);
-      this.nodes.clear();
-      this.adjacency.clear();
-      this.reverseAdjacency.clear();
+      this.clearAll();
       seedColomboNetworkIntoGraph(this);
       console.log(`[Graph] In-memory graph ready: ${this.nodeCount} nodes, ${this.edgeCount} directed edges.`);
     }
   }
 
   /**
-   * Snap arbitrary GPS coordinates to the nearest road node using PostGIS KNN
-   * with automatic in-memory fallback.
+   * Fast O(1)-bucket synchronous spatial snap across large graphs (200k+ nodes).
    */
-  public static async snapToNearestNode(point: LatLng, graphInstance?: RoadGraph): Promise<SnappedPoint | null> {
-    const targetGraph = graphInstance || RoadGraph.activeInstance;
+  public snapNearestSync(point: LatLng): SnappedPoint | null {
+    if (this.nodes.size === 0) return null;
 
-    // 1. In-Memory KNN Snap using Haversine Distance if targetGraph is populated
-    if (targetGraph && targetGraph.nodes.size > 0) {
-      let closestNodeId: string | null = null;
-      let closestLocation: LatLng = { lat: 0, lng: 0 };
-      let minDistanceM = Infinity;
+    const centerLatIdx = Math.floor(point.lat / RoadGraph.GRID_CELL_DEG);
+    const centerLngIdx = Math.floor(point.lng / RoadGraph.GRID_CELL_DEG);
 
-      for (const [nodeId, location] of targetGraph.nodes.entries()) {
-        const dist = haversineDistanceMeters(point, location);
-        if (dist < minDistanceM) {
-          minDistanceM = dist;
-          closestNodeId = nodeId;
-          closestLocation = location;
+    let closestNodeId: string | null = null;
+    let closestLocation: LatLng = { lat: 0, lng: 0 };
+    let minDistanceM = Infinity;
+
+    // Search expanding rings up to 5 cells (~5.5 km) before falling back to global scan
+    for (let radius = 0; radius <= 5; radius++) {
+      for (let dLat = -radius; dLat <= radius; dLat++) {
+        for (let dLng = -radius; dLng <= radius; dLng++) {
+          if (radius > 0 && Math.abs(dLat) !== radius && Math.abs(dLng) !== radius) {
+            continue;
+          }
+          const bucket = this.spatialGrid.get(RoadGraph.gridKey(centerLatIdx + dLat, centerLngIdx + dLng));
+          if (!bucket) continue;
+          for (const nodeId of bucket) {
+            const loc = this.nodes.get(nodeId);
+            if (!loc) continue;
+            const dist = haversineDistanceMeters(point, loc);
+            if (dist < minDistanceM) {
+              minDistanceM = dist;
+              closestNodeId = nodeId;
+              closestLocation = loc;
+            }
+          }
         }
       }
-
-      if (closestNodeId) {
+      // Once found and next ring minimum distance exceeds best match, stop early
+      if (closestNodeId && minDistanceM <= radius * 950) {
         return {
           nodeId: closestNodeId,
           distanceM: Math.round(minDistanceM),
           location: closestLocation,
         };
       }
+    }
+
+    if (closestNodeId) {
+      return {
+        nodeId: closestNodeId,
+        distanceM: Math.round(minDistanceM),
+        location: closestLocation,
+      };
+    }
+
+    // Fallback global scan for distant coordinates
+    for (const [nodeId, location] of this.nodes.entries()) {
+      const dist = haversineDistanceMeters(point, location);
+      if (dist < minDistanceM) {
+        minDistanceM = dist;
+        closestNodeId = nodeId;
+        closestLocation = location;
+      }
+    }
+
+    return closestNodeId
+      ? {
+          nodeId: closestNodeId,
+          distanceM: Math.round(minDistanceM),
+          location: closestLocation,
+        }
+      : null;
+  }
+
+  /**
+   * Snap arbitrary GPS coordinates to the nearest road node using spatial grid
+   * with PostGIS KNN fallback.
+   */
+  public static async snapToNearestNode(point: LatLng, graphInstance?: RoadGraph): Promise<SnappedPoint | null> {
+    const targetGraph = graphInstance || RoadGraph.activeInstance;
+
+    // 1. In-Memory Spatial-Grid KNN Snap if targetGraph is populated
+    if (targetGraph && targetGraph.nodes.size > 0) {
+      const snapped = targetGraph.snapNearestSync(point);
+      if (snapped) return snapped;
     }
 
     // 2. Try PostGIS KNN if targetGraph is not populated

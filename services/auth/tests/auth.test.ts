@@ -419,5 +419,53 @@ describe('Module 2 - Authentication Service Tests (Interim Step 1.5)', () => {
       expect(res.status).toBe(400);
       expect(res.body.error.code).toBe('VALIDATION_ERROR');
     });
+
+    test('PATCH /auth/me syncs officeAddress/workHub and upserts safety.safety_preferences', async () => {
+      const token = signJwtToken({
+        sub: '5',
+        userId: 5,
+        email: 'emp1@syscolabs.com',
+        role: 'employee',
+        companyId: 1,
+        corporateVerified: true,
+        verified: true,
+      });
+
+      const querySpy = (jest.spyOn(pool, 'query') as jest.SpyInstance)
+        .mockResolvedValueOnce({ rows: [] }) // UPDATE core.users
+        .mockResolvedValueOnce({ rows: [] }) // UPSERT safety.safety_preferences
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              id: 5,
+              email: 'emp1@syscolabs.com',
+              full_name: 'Emp One',
+              preferences_json: {
+                officeAddress: 'Colombo Fort',
+                workHub: 'Colombo Fort',
+                womenOnly: true,
+              },
+            },
+          ],
+        });
+
+      const res = await request(app)
+        .patch('/auth/me')
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          preferences: {
+            officeAddress: 'Colombo Fort',
+            womenOnly: true,
+            emergencyContact: 'safety@syscolabs.com',
+          },
+        });
+
+      expect(res.status).toBe(200);
+      const savedPrefs = JSON.parse(querySpy.mock.calls[0][1][3]);
+      expect(savedPrefs.workHub).toBe('Colombo Fort');
+      expect(String(querySpy.mock.calls[1][0])).toContain('INSERT INTO safety.safety_preferences');
+      expect(querySpy.mock.calls[1][1][1]).toBe(true);
+      expect(querySpy.mock.calls[1][1][4]).toBe('safety@syscolabs.com');
+    });
   });
 });

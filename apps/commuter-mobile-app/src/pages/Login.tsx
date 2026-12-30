@@ -38,7 +38,10 @@ export const Login: React.FC<LoginProps> = ({
       const { user } = await authApi.login(email, password);
       onSuccess(user);
     } catch (err: any) {
-      setError(err.message || 'Authentication failed. Please verify credentials.');
+      setError(
+        err.message ||
+          'Sign-in failed. Check your corporate email and password, or contact IT support.'
+      );
     } finally {
       setLoading(false);
     }
@@ -46,32 +49,6 @@ export const Login: React.FC<LoginProps> = ({
 
   return (
     <main className="relative w-full bg-surface min-h-screen pb-safe flex flex-col justify-between items-center px-4 pt-safe font-sans">
-      {/* Background ambient SVGs */}
-      <div className="fixed inset-0 pointer-events-none overflow-hidden opacity-20">
-        <svg
-          className="absolute -top-24 -right-24 w-96 h-96 text-primary"
-          viewBox="0 0 200 200"
-          xmlns="http://www.w3.org/2000/svg"
-        >
-          <path
-            d="M44.7,-76.4C58.8,-69.2,71.8,-59.1,79.6,-45.8C87.4,-32.5,90,-16.3,88.5,-0.9C87,14.6,81.4,29.2,73.1,42.4C64.8,55.6,53.8,67.4,40.4,75.1C27,82.8,11.2,86.4,-3.8,93C-18.8,99.6,-33,109.2,-46.5,107.5C-60,105.8,-72.8,92.8,-81.2,78.2C-89.6,63.6,-93.6,47.4,-94.1,31.6C-94.6,15.8,-91.6,0.4,-87.3,-14.2C-83,-28.8,-77.4,-42.6,-67.7,-53.8C-58,-65,-44.2,-73.6,-30.3,-80.8C-16.4,-88,-0.2,-93.8,14.6,-91.1C29.4,-88.4,44.7,-76.4,44.7,-76.4Z"
-            fill="currentColor"
-            transform="translate(100 100)"
-          />
-        </svg>
-        <svg
-          className="absolute bottom-20 -left-20 w-64 h-64 text-secondary/10"
-          viewBox="0 0 200 200"
-          xmlns="http://www.w3.org/2000/svg"
-        >
-          <path
-            d="M38.1,-65.4C50.5,-58.4,62.4,-49.6,70.1,-38.1C77.8,-26.6,81.3,-12.3,80.1,1.5C78.9,15.3,73.1,28.6,64.8,40.2C56.5,51.8,45.7,61.7,33.3,68.1C20.9,74.5,6.9,77.4,-7.1,76.6C-21.1,75.8,-35.1,71.3,-47.5,63.4C-59.9,55.5,-70.7,44.2,-76.8,31C-82.9,17.8,-84.3,2.7,-81.8,-11.6C-79.3,-25.9,-72.9,-39.4,-62.7,-48.5C-52.5,-57.6,-38.5,-62.3,-25.5,-68.8C-12.5,-75.3,-0.5,-83.6,12,-85.7C24.5,-87.8,38.1,-65.4,38.1,-65.4Z"
-            fill="currentColor"
-            transform="translate(100 100)"
-          />
-        </svg>
-      </div>
-
       {/* Main Centered Content Section */}
       <div className="w-full max-w-md my-auto relative z-10 py-6">
         {/* Floating Card with Integrated Header */}
@@ -81,8 +58,10 @@ export const Login: React.FC<LoginProps> = ({
             <div className="w-16 h-16 mb-3 rounded-2xl bg-primary/10 flex items-center justify-center text-primary shadow-sm">
               <span className="material-symbols-outlined text-[36px]">directions_bus</span>
             </div>
-            <h1 className="text-2xl font-bold text-on-surface tracking-tight">Welcome back</h1>
-            <p className="text-sm text-on-surface-variant mt-1">Empowering your sustainable journey.</p>
+            <h1 className="font-display text-2xl font-bold text-on-surface tracking-tight">Welcome back</h1>
+            <p className="text-sm text-on-surface-variant mt-1 max-w-xs">
+              Sign in with your company email to book shuttles and track your route.
+            </p>
           </div>
 
           {/* Registration Notice */}
@@ -163,6 +142,7 @@ export const Login: React.FC<LoginProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
                   className="absolute right-3.5 top-1/2 -translate-y-1/2 text-outline hover:text-on-surface transition-colors flex items-center justify-center"
                 >
                   <span className="material-symbols-outlined text-[20px]">

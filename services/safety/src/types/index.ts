@@ -47,6 +47,11 @@ export const LocationMessageSchema = z
   })
   .strict();
 
+export const TripStatusMessageSchema = z.object({
+  v: z.literal(1), type: z.literal('trip_status'), tripId: z.number().int().positive(),
+  status: z.enum(['boarding', 'in_progress', 'completed']),
+}).strict();
+
 export const PingMessageSchema = z.object({
   v: z.literal(1),
   type: z.literal('ping'),

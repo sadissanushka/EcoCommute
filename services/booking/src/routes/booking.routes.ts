@@ -208,10 +208,34 @@ bookingRouter.get('/trips', async (req: Request, res: Response) => {
     // Clean up stale holds before reading availability
     await expireStaleHolds(pool as any);
 
+    // Keep recurring corporate shuttle departures active in non-test environments if all seeded schedules rolled past now()
+    if (process.env.NODE_ENV !== 'test') {
+      try {
+        const activeCountRes = await pool.query(
+          `SELECT COUNT(*)::int AS cnt
+           FROM booking.shuttle_trips
+           WHERE status IN ('scheduled', 'boarding', 'in_progress')
+             AND (status != 'scheduled' OR booking_cutoff_at > now())`
+        );
+        if (Number(activeCountRes.rows[0]?.cnt || 0) === 0) {
+          await pool.query(
+            `UPDATE booking.shuttle_trips
+             SET depart_at = now() + ((id * 2) || ' hours')::interval,
+                 arrive_at = now() + ((id * 2 + 1) || ' hours')::interval + interval '15 minutes',
+                 booking_cutoff_at = now() + ((id * 2) || ' hours')::interval - interval '30 minutes',
+                 status = 'scheduled'
+             WHERE id BETWEEN 1 AND 10`
+          );
+        }
+      } catch {
+        // Non-fatal rollover guard
+      }
+    }
+
     const statusFilter =
       filterDriverUserId !== null || filterDriverId !== null
         ? `st.status IN ('scheduled', 'boarding', 'in_progress')`
-        : `st.status = 'scheduled'\n        AND st.booking_cutoff_at > now()`;
+        : `(st.status IN ('boarding', 'in_progress') OR (st.status = 'scheduled' AND st.booking_cutoff_at > now()))`;
 
     let query = `
       SELECT
@@ -263,12 +287,40 @@ bookingRouter.get('/trips', async (req: Request, res: Response) => {
     }
 
     if (origin) {
-      query += ` AND sr.origin_name ILIKE $${paramIndex++}`;
+      query += ` AND (
+        sr.origin_name ILIKE $${paramIndex}
+        OR EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements(
+            CASE
+              WHEN jsonb_typeof(sr.stops_json) = 'array' AND jsonb_array_length(sr.stops_json) > 1
+              THEN sr.stops_json - (jsonb_array_length(sr.stops_json) - 1)
+              ELSE '[]'::jsonb
+            END
+          ) elem
+          WHERE COALESCE(elem->>'name', elem->>'stopName', '') ILIKE $${paramIndex}
+        )
+      )`;
+      paramIndex++;
       params.push(`%${origin}%`);
     }
 
     if (destination) {
-      query += ` AND sr.destination_name ILIKE $${paramIndex++}`;
+      query += ` AND (
+        sr.destination_name ILIKE $${paramIndex}
+        OR EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements(
+            CASE
+              WHEN jsonb_typeof(sr.stops_json) = 'array' AND jsonb_array_length(sr.stops_json) > 1
+              THEN sr.stops_json - 0
+              ELSE '[]'::jsonb
+            END
+          ) elem
+          WHERE COALESCE(elem->>'name', elem->>'stopName', '') ILIKE $${paramIndex}
+        )
+      )`;
+      paramIndex++;
       params.push(`%${destination}%`);
     }
 
@@ -703,6 +755,21 @@ bookingRouter.patch('/trips/:id/status', requireAuth, requireRole('driver', 'adm
         [tripId]
       );
     }
+
+    // Booking and core trip IDs are independent; synchronize only the mapped shuttle.
+    await client.query(
+      `INSERT INTO core.trips (kind, company_id, driver_user_id, status, planned_start, shuttle_trip_id, started_at, ended_at)
+       SELECT 'shuttle', $2, $3, $4::text, st.depart_at, st.id,
+         CASE WHEN $4::text='in_progress' THEN now() ELSE NULL END,
+         CASE WHEN $4::text='completed' THEN now() ELSE NULL END
+       FROM booking.shuttle_trips st WHERE st.id=$1
+       ON CONFLICT (shuttle_trip_id) DO UPDATE SET
+         status=EXCLUDED.status, driver_user_id=EXCLUDED.driver_user_id,
+         started_at=CASE WHEN EXCLUDED.status='in_progress' AND core.trips.started_at IS NULL
+           THEN now() ELSE core.trips.started_at END,
+         ended_at=CASE WHEN EXCLUDED.status='completed' THEN now() ELSE core.trips.ended_at END`,
+      [tripId, trip.company_id, trip.driver_user_id, nextStatus]
+    );
 
     await client.query('COMMIT');
     res.status(200).json({ trip: updated.rows[0] });

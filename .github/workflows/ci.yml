@@ -173,10 +173,11 @@ jobs:
           npm run lint
           npm run build
 
-      - name: Verify Commuter Web Build
+      - name: Verify Unified Commuter & Mobile App Build
         run: |
           cd apps/commuter-mobile-app
           npm ci
+          npm run lint
           npm run build
 
       - name: Verify Admin & Gov Dashboards Build
@@ -184,12 +185,6 @@ jobs:
           cd apps/dashboards
           npm ci
           npm run build
-
-      - name: Verify Mobile App Typecheck
-        run: |
-          cd apps/mobile
-          npm ci
-          npm run lint
 
   docker-verify:
     name: Docker Compose Build Verification
