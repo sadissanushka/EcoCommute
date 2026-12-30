@@ -375,6 +375,7 @@
               "listen": "test",
               "script": {
                 "exec": [
+                  "pm.environment.set('offerId',pm.response.json().data.id);",
                   "pm.test('Status is 201', () => pm.response.to.have.status(201));"
                 ],
                 "type": "text/javascript"
@@ -385,13 +386,17 @@
             "method": "POST",
             "header": [
               {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              },
+              {
                 "key": "Content-Type",
                 "value": "application/json"
               }
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"type\": \"offer\",\n  \"userId\": \"driver-101\",\n  \"userName\": \"Nimal Perera\",\n  \"origin\": {\n    \"lat\": 6.9344,\n    \"lng\": 79.8428\n  },\n  \"destination\": {\n    \"lat\": 6.7969,\n    \"lng\": 79.9018\n  },\n  \"seats\": 3,\n  \"womenOnly\": false\n}"
+              "raw": "{\n  \"type\": \"offer\",\n  \"origin\": {\n    \"lat\": 6.9344,\n    \"lng\": 79.8428\n  },\n  \"destination\": {\n    \"lat\": 6.7969,\n    \"lng\": 79.9018\n  },\n  \"seats\": 3,\n  \"womenOnly\": false\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/rides",
@@ -411,6 +416,7 @@
               "listen": "test",
               "script": {
                 "exec": [
+                  "pm.environment.set('requestId',pm.response.json().data.id);",
                   "pm.test('Status is 201', () => pm.response.to.have.status(201));"
                 ],
                 "type": "text/javascript"
@@ -421,13 +427,17 @@
             "method": "POST",
             "header": [
               {
+                "key": "Authorization",
+                "value": "Bearer {{employeeToken}}"
+              },
+              {
                 "key": "Content-Type",
                 "value": "application/json"
               }
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"type\": \"request\",\n  \"userId\": \"rider-202\",\n  \"userName\": \"Sunil Silva\",\n  \"origin\": {\n    \"lat\": 6.9271,\n    \"lng\": 79.8612\n  },\n  \"destination\": {\n    \"lat\": 6.8,\n    \"lng\": 79.9\n  },\n  \"seats\": 1,\n  \"womenOnly\": false\n}"
+              "raw": "{\n  \"type\": \"request\",\n  \"origin\": {\n    \"lat\": 6.9271,\n    \"lng\": 79.8612\n  },\n  \"destination\": {\n    \"lat\": 6.8,\n    \"lng\": 79.9\n  },\n  \"seats\": 1,\n  \"womenOnly\": false\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/rides",
@@ -455,7 +465,12 @@
           ],
           "request": {
             "method": "GET",
-            "header": [],
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{employeeToken}}"
+              }
+            ],
             "url": {
               "raw": "{{baseUrl}}/rides",
               "host": [
@@ -482,7 +497,12 @@
           ],
           "request": {
             "method": "GET",
-            "header": [],
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{employeeToken}}"
+              }
+            ],
             "url": {
               "raw": "{{baseUrl}}/matches",
               "host": [
@@ -2047,6 +2067,333 @@
                 "sos",
                 "{{sosEventId}}",
                 "resolve"
+              ]
+            }
+          }
+        },
+        {
+          "name": "GET /safety/preferences",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{employeeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/safety/preferences",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "safety",
+                "preferences"
+              ]
+            }
+          }
+        },
+        {
+          "name": "PUT /safety/preferences",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{employeeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"womenOnly\": false\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/safety/preferences",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "safety",
+                "preferences"
+              ]
+            }
+          }
+        },
+        {
+          "name": "POST /safety/shuttles/1",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{employeeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/safety/shuttles/1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "safety",
+                "shuttles",
+                "1"
+              ]
+            }
+          }
+        },
+        {
+          "name": "GET /safety/latest/1",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{employeeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/safety/latest/1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "safety",
+                "latest",
+                "1"
+              ]
+            }
+          }
+        },
+        {
+          "name": "GET /safety/corridor/1",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{employeeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/safety/corridor/1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "safety",
+                "corridor",
+                "1"
+              ]
+            }
+          }
+        },
+        {
+          "name": "GET /safety/anomalies/1",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{employeeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/safety/anomalies/1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "safety",
+                "anomalies",
+                "1"
+              ]
+            }
+          }
+        },
+        {
+          "name": "GET /safety/anomalies",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/safety/anomalies",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "safety",
+                "anomalies"
+              ]
+            }
+          }
+        },
+        {
+          "name": "GET /safety/admin/incidents",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/safety/admin/incidents",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "safety",
+                "admin",
+                "incidents"
+              ]
+            }
+          }
+        },
+        {
+          "name": "GET /sos/active",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/sos/active",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "sos",
+                "active"
+              ]
+            }
+          }
+        },
+        {
+          "name": "POST /rides",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{employeeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"request\",\n  \"origin\": {\n    \"lat\": 6.898,\n    \"lng\": 79.921\n  },\n  \"destination\": {\n    \"lat\": 6.9344,\n    \"lng\": 79.8428\n  },\n  \"womenOnly\": false\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/rides",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "rides"
+              ]
+            }
+          }
+        },
+        {
+          "name": "GET /matches",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{employeeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/matches",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "matches"
+              ]
+            }
+          }
+        },
+        {
+          "name": "POST /matches/confirm",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{employeeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"offerId\": \"{{offerId}}\",\n  \"requestId\": \"{{requestId}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/matches/confirm",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "matches",
+                "confirm"
               ]
             }
           }

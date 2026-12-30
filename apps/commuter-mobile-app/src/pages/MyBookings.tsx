@@ -7,7 +7,7 @@ interface MyBookingsProps {
   onBack: () => void;
   onNavigateToFindShuttle?: () => void;
   onNavigateToCarpool?: () => void;
-  onTrackTrip?: (tripId: number) => void;
+  onTrackTrip?: (tripId: number, kind?: 'shuttle' | 'carpool') => void;
   onStartCarpoolNav?: (tripId: number) => void;
 }
 
@@ -327,7 +327,7 @@ export const MyBookings: React.FC<MyBookingsProps> = ({
                     {m.tripId && onTrackTrip && (
                       <button
                         type="button"
-                        onClick={() => onTrackTrip(m.tripId!)}
+                        onClick={() => onTrackTrip(m.tripId!, 'carpool')}
                         className={`w-full py-2.5 rounded-xl text-xs font-bold cursor-pointer flex items-center justify-center gap-1.5 ${
                           isLive
                             ? 'bg-emerald-600 text-white shadow-md'
@@ -555,7 +555,7 @@ export const MyBookings: React.FC<MyBookingsProps> = ({
                       {(isConfirmed || isBoarded) && onTrackTrip && (
                         <button
                           type="button"
-                          onClick={() => onTrackTrip(booking.tripId)}
+                          onClick={() => onTrackTrip(booking.tripId, 'shuttle')}
                           className="px-3 py-1.5 rounded-xl bg-primary text-on-primary text-xs font-bold cursor-pointer flex items-center gap-1"
                         >
                           <span className="material-symbols-outlined text-[15px]">radar</span>

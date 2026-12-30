@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import { Capacitor } from '@capacitor/core';
 import { User, AuthTokens, ShuttleTrip, BookingConfirmation, MyBooking, WalletBalance, Transaction, LiveVehicleTelemetry, WaitlistEntry, SeatHold, ManifestPassenger } from '../types';
 
@@ -9,7 +10,7 @@ function resolveApiBase(): string {
   }
   if (typeof window !== 'undefined' && window.location.hostname) {
     const proto = window.location.protocol === 'https:' ? 'https:' : 'http:';
-    return `${proto}//${window.location.hostname}:18080`;
+    return window.location.port === '5173' ? `${proto}//${window.location.hostname}:18080` : '';
   }
   return 'http://localhost:18080';
 }
@@ -17,7 +18,7 @@ function resolveApiBase(): string {
 export const API_BASE = resolveApiBase();
 
 export function getSafetyWsUrl(ticket?: string | null): string {
-  const envWsBase = ((import.meta as any)?.env?.VITE_WS_BASE as string | undefined)?.replace(/\/+$/, '');
+  const envWsBase = (import.meta.env.VITE_SAFETY_WS_URL || import.meta.env.VITE_WS_BASE)?.replace(/\/+$/, '');
   let base: string;
   if (envWsBase) {
     base = envWsBase.endsWith('/ws') ? envWsBase : `${envWsBase}/ws`;
@@ -36,7 +37,7 @@ export function getSafetyWsUrl(ticket?: string | null): string {
       const apiUrl = new URL(API_BASE, window.location.origin);
       if (apiUrl.port === '18080' || apiUrl.port === '8080') {
         wsHost = `${apiUrl.hostname}:14400`;
-      } else if (window.location.port && window.location.port !== '80' && window.location.port !== '443') {
+      } else if (window.location.port === '5173') {
         wsHost = `${window.location.hostname || 'localhost'}:14400`;
       }
     } catch {
@@ -441,6 +442,14 @@ export const authApi = {
 
 // 2. Safety & Corporate OTP API
 export const safetyApi = {
+  async shuttleTrip(id: number): Promise<number> {
+    const result = await request<{ tripId: number }>(`/safety/shuttles/${id}`, { method: 'POST' });
+    return result.tripId;
+  },
+  preferences(womenOnly?: boolean) {
+    return request<{ womenOnly: boolean; eligible: boolean }>('/safety/preferences',
+      womenOnly === undefined ? {} : { method: 'PUT', body: JSON.stringify({ womenOnly }) });
+  },
   async requestOtp(email: string): Promise<{ status: string; message: string; alreadyVerified?: boolean }> {
     return await request<any>('/otp/request', {
       method: 'POST',
@@ -467,15 +476,19 @@ export const safetyApi = {
     });
   },
 
+  async socketUrl(): Promise<string> {
+    return getSafetyWsUrl(await safetyApi.getSafetyTicket());
+  },
+
   async getSafetyTicket(): Promise<string> {
     const res = await request<any>('/safety/ticket', { method: 'POST' });
     return res.ticket;
   },
 
-  async getCorridor(tripId: number): Promise<{ lat: number; lng: number }[]> {
+  async getCorridor(tripId: number, kind: 'shuttle' | 'core' = 'shuttle'): Promise<{ lat: number; lng: number }[]> {
     try {
       // Proxied through Nginx or gateway to safety service
-      const res = await request<any>(`/safety/corridor/${tripId}`);
+      const res = await request<any>(`/safety/corridor/${kind === 'shuttle' ? await safetyApi.shuttleTrip(tripId) : tripId}`);
       if (Array.isArray(res.coordinates) && res.coordinates.length > 0) {
         return res.coordinates;
       }
@@ -1017,7 +1030,6 @@ export const routingApi = {
 
   async publishRide(payload: {
     type: 'offer' | 'request';
-    userId: string;
     userName?: string;
     originName?: string;
     destinationName?: string;
@@ -1078,13 +1090,8 @@ export const routingApi = {
   },
 
   async getMatches(rideId?: string): Promise<RideMatchItem[]> {
-    try {
-      const qs = rideId ? `?rideId=${encodeURIComponent(rideId)}` : '?mine=true';
-      const res = await request<any>(`/matches${qs}`);
-      return res.matches || [];
-    } catch {
-      return [];
-    }
+    const qs = rideId ? `?rideId=${encodeURIComponent(rideId)}` : '?mine=true';
+    return (await request<{ matches: RideMatchItem[] }>(`/matches${qs}`)).matches;
   },
 
   async confirmMatch(offerId: string, requestId: string, tripId?: number) {

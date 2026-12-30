@@ -7,6 +7,7 @@ interface StartRideProps {
   onScanPassClick?: () => void;
   onNavigationClick?: () => void;
   tripId?: number;
+  tripKind?: 'shuttle' | 'carpool';
 }
 
 export const StartRide: React.FC<StartRideProps> = ({
@@ -14,6 +15,7 @@ export const StartRide: React.FC<StartRideProps> = ({
   onScanPassClick,
   onNavigationClick,
   tripId,
+  tripKind,
 }) => {
   const [trip, setTrip] = useState<ShuttleTrip | null>(null);
   const [isCarpool, setIsCarpool] = useState<boolean>(false);
@@ -30,7 +32,7 @@ export const StartRide: React.FC<StartRideProps> = ({
     }
     try {
       setLoading(true);
-      const carpoolDetails = await routingApi.getCarpoolTrip(tripId);
+      const carpoolDetails = tripKind === 'shuttle' ? null : await routingApi.getCarpoolTrip(tripId);
       if (carpoolDetails) {
         setIsCarpool(true);
         setTrip({
@@ -76,7 +78,7 @@ export const StartRide: React.FC<StartRideProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [tripId]);
+  }, [tripId, tripKind]);
 
   useEffect(() => {
     loadTripAndManifest();

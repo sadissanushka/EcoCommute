@@ -1,3 +1,4 @@
+import { useSafetyPreference } from '../components/SafetyPreferences';
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { routingApi, RideMatchItem, RideOfferItem } from '../api/client';
 import { SharedRouteMap, MapCoordinate, SharedMapMarker } from '../components/SharedRouteMap';
@@ -69,7 +70,8 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
   const [recurring, setRecurring] = useState(
     () => (user?.preferences?.commuteDays?.length ?? 5) > 0
   );
-  const [womenOnly, setWomenOnly] = useState(() => commutePlan.womenOnly);
+  const preference = useSafetyPreference();
+  const { womenOnly } = preference;
   const [seats, setSeats] = useState(1);
 
   const [submitting, setSubmitting] = useState(false);
@@ -112,9 +114,6 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
   useEffect(() => {
     if (!user?.preferences) return;
     setTimeWindow((prev) => (prev === '08:15' || prev === '08:00' ? commutePlan.targetTime24 : prev));
-    if (user.preferences.womenOnly !== undefined) {
-      setWomenOnly(Boolean(user.preferences.womenOnly));
-    }
     if (user.preferences.defaultVehicle && !vehicleInput) {
       setVehicleInput(user.preferences.defaultVehicle);
     }
@@ -265,6 +264,7 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (preference.blocked) return;
     setStatusMessage(null);
 
     if (!user?.id) {
@@ -329,7 +329,6 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
       if (activeTab === 'offer') {
         const res = await routingApi.publishRide({
           type: 'offer',
-          userId: String(user.id),
           userName: user.fullName,
           originName: finalOriginName || `${finalOrigin.lat.toFixed(4)}, ${finalOrigin.lng.toFixed(4)}`,
           destinationName: finalDestName || `${finalDest.lat.toFixed(4)}, ${finalDest.lng.toFixed(4)}`,
@@ -357,7 +356,6 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
       } else {
         const res = await routingApi.publishRide({
           type: 'request',
-          userId: String(user.id),
           userName: user.fullName,
           originName: finalOriginName || `${finalOrigin.lat.toFixed(4)}, ${finalOrigin.lng.toFixed(4)}`,
           destinationName: finalDestName || `${finalDest.lat.toFixed(4)}, ${finalDest.lng.toFixed(4)}`,
@@ -414,6 +412,8 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
         text: 'Match confirmed! Tap "Track Rider Live" to view the rider\'s real GPS location when the ride starts.',
       });
     } catch (err: any) {
+      setRankedMatches([]);
+      await preference.refresh();
       setStatusMessage({
         text: err?.message || 'Could not confirm carpool match.',
         isError: true,
@@ -422,6 +422,7 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
   };
 
   const handleDirectJoinOffer = async (offer: RideOfferItem) => {
+    if (preference.blocked) return;
     try {
       setJoiningOfferId(offer.id);
       setStatusMessage(null);
@@ -442,14 +443,14 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
           res = await routingApi.joinRideOffer(offer.id, {
             userName: user?.fullName,
             seats: 1,
-            womenOnly: Boolean(offer.womenOnly),
+            womenOnly: Boolean(offer.womenOnly) || womenOnly,
           });
         }
       } else {
         res = await routingApi.joinRideOffer(offer.id, {
           userName: user?.fullName,
           seats: 1,
-          womenOnly: Boolean(offer.womenOnly),
+          womenOnly: Boolean(offer.womenOnly) || womenOnly,
         });
       }
 
@@ -880,20 +881,12 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
                 />
                 <span>Recurring weekday</span>
               </label>
-              <label className="flex items-center gap-2 font-medium text-on-surface cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={womenOnly}
-                  onChange={(e) => setWomenOnly(e.target.checked)}
-                  className="accent-primary"
-                />
-                <span>Women-only match</span>
-              </label>
+              {preference.rideControl}
             </div>
 
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || preference.blocked}
               className="w-full py-2.5 rounded-xl bg-primary text-on-primary font-bold shadow hover:bg-primary-container transition-all cursor-pointer disabled:opacity-50"
             >
               {submitting
@@ -1023,7 +1016,7 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
                         )}
                         <button
                           type="button"
-                          disabled={m.status === 'confirmed'}
+                          disabled={m.status === 'confirmed' || preference.blocked}
                           onClick={(e) => {
                             e.stopPropagation();
                             handleConfirmMatch(m);
@@ -1172,7 +1165,7 @@ export const RideMatching: React.FC<RideMatchingProps> = ({
                       ) : (
                         <button
                           type="button"
-                          disabled={seatsLeft <= 0 || joiningOfferId === offer.id}
+                          disabled={seatsLeft <= 0 || joiningOfferId === offer.id || preference.blocked}
                           onClick={(e) => {
                             e.stopPropagation();
                             handleDirectJoinOffer(offer);

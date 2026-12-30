@@ -1,7 +1,9 @@
 'use client';
 
 export const API_BASE_URL =
-  process.env.NEXT_PUBLIC_ANALYTICS_API_URL || 'http://localhost:18080';
+  process.env.NEXT_PUBLIC_ANALYTICS_API_URL ||
+  (typeof window !== 'undefined' && window.location.port === '3005'
+    ? window.location.protocol + '//' + window.location.hostname + ':18080' : '');
 
 export const TOKEN_STORAGE_KEY = 'ec_dashboard_token';
 export const USER_STORAGE_KEY = 'ec_dashboard_user';

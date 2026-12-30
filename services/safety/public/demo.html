@@ -276,7 +276,7 @@
       const lng = 79.9547;
       const payload = {
         v: 1,
-        type: 'location',
+        type: 'location', simulated:true,
         tripId: 1,
         lat,
         lng,
@@ -297,7 +297,7 @@
       if (!wsDriver || wsDriver.readyState !== WebSocket.OPEN) return;
       wsDriver.send(JSON.stringify({
         v: 1,
-        type: 'sos',
+        type: 'sos', simulated:true,
         tripId: 1,
         lat: 6.9042,
         lng: 79.9547,

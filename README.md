@@ -99,11 +99,16 @@ flowchart TD
 ```bash
 docker compose up -d --build
 ```
-Once running, access the stack locally at:
-- **Commuter Web App:** `http://localhost:5173`
-- **Admin & Gov Dashboards:** `http://localhost:3005`
-- **API Gateway:** `http://localhost:18080`
-- **Safety WebSocket:** `ws://localhost:14400/ws`
+
+Open the commuter portal at http://localhost:5173 by default and the dashboards at http://localhost:3005. If you changed the host ports in `.env`, run these commands from the repository root to see the addresses Docker actually published:
+
+```bash
+docker compose port commuter-web 80
+docker compose port postgis 5432
+curl http://localhost:18080/health
+```
+
+For example, if the first command prints `127.0.0.1:15173`, open http://localhost:15173. The last command checks the API gateway.
 
 *(Optional)* To also build and serve self-hosted Sri Lanka vector tiles:
 ```bash
@@ -112,6 +117,8 @@ docker compose --profile tiles up -d tileserver
 ```
 
 ### 2. Run Versioned Database Migrations
+The migration runner reads the root `.env` and connects from your host machine. If you set `POSTGIS_HOST_PORT=15432`, use `localhost:15432` in `DATABASE_URL` and set `DB_PORT=15432` there too. Containers still use `postgis:5432`.
+
 ```bash
 cd infra/migrations
 npm install

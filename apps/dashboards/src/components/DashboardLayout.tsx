@@ -275,6 +275,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
 
   const adminNavItems = [
     { label: 'Dashboard', href: '/admin', icon: LayoutDashboard },
+    { label: 'Safety & Emergencies', href: '/admin/safety', icon: Shield },
     { label: 'Employee Directory', href: '/admin/directory', icon: Users },
     { label: 'Fleet Management', href: '/admin/fleet', icon: Bus },
     { label: 'Trips & Manifests', href: '/admin/trips-manifests', icon: ReceiptText },
@@ -300,8 +301,8 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
 
   return (
     <div className="min-h-screen bg-surface dark:bg-[#121413] text-on-surface dark:text-[#f2f0f0] transition-colors duration-200">
-      <aside className="fixed left-0 top-0 h-screen w-72 bg-surface-container-low dark:bg-[#181b19] border-r border-[#e0dedd] dark:border-[#272c29] z-50 flex flex-col justify-between py-6 px-4">
-        <div className="flex flex-col gap-6">
+      <aside className="lg:fixed left-0 top-0 lg:h-screen lg:w-72 overflow-y-auto bg-surface-container-low dark:bg-[#181b19] border-r border-[#e0dedd] dark:border-[#272c29] z-50 flex flex-col justify-between py-6 px-4">
+        <div className="flex flex-col gap-3 lg:gap-6">
           <Link href="/" className="flex items-center gap-3 px-2">
             <div className="w-10 h-10 rounded-xl bg-primary flex items-center justify-center text-on-primary font-bold text-lg">
               EC
@@ -316,7 +317,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
             </div>
           </Link>
 
-          <nav className="flex flex-col gap-1">
+          <nav className="flex overflow-x-auto lg:flex-col gap-1 whitespace-nowrap">
             {navItems.map((item) => {
               const Icon = item.icon;
               const isActive = pathname === item.href;
@@ -338,7 +339,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
           </nav>
         </div>
 
-        <div className="bg-surface-container-lowest dark:bg-[#202522] border border-[#e4e2e1] dark:border-[#2a302c] p-4 rounded-2xl space-y-2">
+        <div className="max-lg:hidden bg-surface-container-lowest dark:bg-[#202522] border border-[#e4e2e1] dark:border-[#2a302c] p-4 rounded-2xl space-y-2">
           <div className="text-xs font-semibold text-on-surface dark:text-white truncate">
             {user.companyName || (user.companyId ? `Company #${user.companyId}` : 'Urban Transit Authority')}
           </div>
@@ -355,8 +356,8 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
         </div>
       </aside>
 
-      <div className="pl-72">
-        <header className="fixed top-0 left-72 right-0 h-16 bg-surface dark:bg-[#121413] border-b border-[#e0dedd] dark:border-[#272c29] z-40 flex items-center justify-between px-8">
+      <div className="lg:pl-72">
+        <header className="lg:fixed top-0 lg:left-72 right-0 h-16 bg-surface dark:bg-[#121413] border-b border-[#e0dedd] dark:border-[#272c29] z-40 flex items-center justify-between px-8">
           <div className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant dark:text-[#a6b2a3]">
             {pathname.startsWith('/gov')
               ? 'Differentially Private Mobility Analytics'
@@ -364,6 +365,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
           </div>
 
           <div className="flex items-center gap-4">
+            <button aria-label="Sign out" className="lg:hidden" onClick={handleLogout}><LogOut size={18}/></button>
             <button
               onClick={toggleDarkMode}
               className="p-2 text-on-surface-variant dark:text-[#a6b2a3] hover:text-on-surface dark:hover:text-white hover:bg-surface-container-low dark:hover:bg-[#1d211e] rounded-xl transition-colors border border-transparent hover:border-[#e4e2e1] dark:hover:border-[#2c332e]"
@@ -388,7 +390,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
           </div>
         </header>
 
-        <main className="w-full pt-20 px-8 pb-12 min-h-screen">{children}</main>
+        <main className="w-full pt-4 lg:pt-20 px-4 lg:px-8 pb-12 min-h-screen">{children}</main>
       </div>
     </div>
   );

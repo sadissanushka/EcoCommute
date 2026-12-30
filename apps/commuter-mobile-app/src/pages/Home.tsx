@@ -16,7 +16,7 @@ interface HomeProps {
   onNavigateToBook: () => void;
   onNavigateToCarpool: () => void;
   onOpenPublishModal: () => void;
-  onNavigateToTracking: (tripId: number) => void;
+  onNavigateToTracking: (tripId: number, kind?: 'shuttle' | 'carpool') => void;
   onNavigateToDriverNav?: (tripId: number) => void;
   onNavigateToWallet: () => void;
   onNavigateToSos: () => void;
@@ -108,7 +108,7 @@ export const Home: React.FC<HomeProps> = ({
         }
 
         if (resolvedTripId !== null) {
-          const coords = await safetyApi.getCorridor(resolvedTripId).catch(() => []);
+          const coords = await safetyApi.getCorridor(resolvedTripId, livePassengerMatch?.tripId ? 'core' : 'shuttle').catch(() => []);
           if (isMounted && Array.isArray(coords) && coords.length > 0) {
             setCorridorPath(coords);
           } else if (
@@ -238,7 +238,7 @@ export const Home: React.FC<HomeProps> = ({
       ) : (
         <button
           type="button"
-          onClick={() => onNavigateToTracking(targetTripId)}
+          onClick={() => onNavigateToTracking(targetTripId, activeCarpoolMatch?.tripId ? 'carpool' : 'shuttle')}
           className="w-full text-left bg-primary-container rounded-2xl p-4 shadow-md text-on-primary-container border border-primary/20 transition-colors hover:bg-primary active:scale-[0.99] cursor-pointer"
         >
           <div className="flex flex-col gap-3">
@@ -564,7 +564,7 @@ export const Home: React.FC<HomeProps> = ({
       {/* Live Map Preview */}
       <button
         type="button"
-        onClick={() => onNavigateToTracking(targetTripId)}
+        onClick={() => onNavigateToTracking(targetTripId, activeCarpoolMatch?.tripId ? 'carpool' : 'shuttle')}
         className="relative z-0 isolate w-full text-left rounded-2xl overflow-hidden shadow-sm border border-outline-variant/25 cursor-pointer bg-surface-container-lowest hover:border-primary/40 transition-colors"
       >
         <div className="relative z-0 isolate h-44 w-full overflow-hidden pointer-events-none">

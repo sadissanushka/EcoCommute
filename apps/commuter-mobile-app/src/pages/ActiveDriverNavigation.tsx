@@ -4,8 +4,6 @@ import {
   bookingApi,
   routingApi,
   safetyApi,
-  getAccessToken,
-  getSafetyWsUrl,
   CarpoolTripDetails,
 } from '../api/client';
 import { ShuttleTrip } from '../types';
@@ -20,12 +18,14 @@ interface ActiveDriverNavigationProps {
   onBack: () => void;
   onScanPassClick?: () => void;
   tripId?: number;
+  tripKind?: 'shuttle' | 'carpool';
 }
 
 export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
   onBack,
   onScanPassClick,
   tripId,
+  tripKind,
 }) => {
   const [shuttleTrip, setShuttleTrip] = useState<ShuttleTrip | null>(null);
   const [carpoolTrip, setCarpoolTrip] = useState<CarpoolTripDetails | null>(null);
@@ -49,6 +49,8 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
   const [recenterCount, setRecenterCount] = useState<number>(0);
   const [restartWatchKey, setRestartWatchKey] = useState<number>(0);
 
+  const [safetyTripId, setSafetyTripId] = useState<number>();
+  const [safetyAlert, setSafetyAlert] = useState('');
   const [wsActive, setWsActive] = useState<boolean>(false);
   const [roomCount, setRoomCount] = useState<number>(1);
   const [completing, setCompleting] = useState<boolean>(false);
@@ -63,6 +65,7 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
     speed: number;
     heading: number;
     accuracy: number;
+    recordedAt: string;
   } | null>(null);
 
   const isCarpool = Boolean(carpoolTrip);
@@ -80,52 +83,58 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
   const publishLatestRealLocation = useCallback(() => {
     const geo = latestRealGeoRef.current;
     const ws = wsRef.current;
-    if (!tripId || !geo || !ws || ws.readyState !== WebSocket.OPEN || !wsJoinedRef.current) {
+    if (!safetyTripId || !geo || !ws || ws.readyState !== WebSocket.OPEN || !wsJoinedRef.current) {
       return;
     }
     ws.send(
       JSON.stringify({
         v: 1,
         type: 'location',
-        tripId,
+        tripId: safetyTripId,
         lat: geo.lat,
         lng: geo.lng,
         speed: geo.speed,
         heading: geo.heading,
-        accuracy: Math.min(99, Math.max(1, geo.accuracy)),
-        recordedAt: new Date().toISOString(),
+        accuracy: geo.accuracy,
+        recordedAt: geo.recordedAt,
       })
     );
-  }, [tripId]);
+  }, [safetyTripId]);
 
   const broadcastStatusOverWs = useCallback(
     (status: 'boarding' | 'in_progress' | 'completed') => {
       const ws = wsRef.current;
-      if (!tripId || !ws || ws.readyState !== WebSocket.OPEN || !wsJoinedRef.current) return;
+      if (!safetyTripId || !ws || ws.readyState !== WebSocket.OPEN || !wsJoinedRef.current) return;
       ws.send(
         JSON.stringify({
           v: 1,
           type: 'trip_status',
-          tripId,
+          tripId: safetyTripId,
           status,
         })
       );
     },
-    [tripId]
+    [safetyTripId]
   );
 
   useEffect(() => {
     if (!tripId) return;
     let cancelled = false;
+    setSafetyTripId(undefined);
+    setRoutePolyline([]);
+    latestRealGeoRef.current = null;
 
     async function loadTripAndStart() {
-      const [cp, sh, corridor] = await Promise.all([
-        routingApi.getCarpoolTrip(tripId!).catch(() => null),
+      const [cp, sh] = await Promise.all([
+        tripKind === 'shuttle' ? Promise.resolve(null) : routingApi.getCarpoolTrip(tripId!).catch(() => null),
         bookingApi.getTripDetails(tripId!).catch(() => null),
-        safetyApi.getCorridor(tripId!).catch(() => [] as MapCoordinate[]),
       ]);
 
       if (cancelled) return;
+      const resolved = cp ? tripId! : await safetyApi.shuttleTrip(tripId!);
+      const corridor = await safetyApi.getCorridor(resolved, 'core');
+      if (cancelled) return;
+      setSafetyTripId(resolved);
 
       if (cp) {
         setCarpoolTrip(cp);
@@ -172,11 +181,11 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
       }
     }
 
-    loadTripAndStart();
+    loadTripAndStart().catch(() => setSafetyAlert('Trip authorization or safety connection unavailable.'));
     return () => {
       cancelled = true;
     };
-  }, [tripId]);
+  }, [tripId, tripKind]);
 
   // Dynamically compute real OSM road route from Driver's ACTUAL live GPS position -> Destination
   useEffect(() => {
@@ -244,33 +253,31 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
   }, [currentPos?.lat, currentPos?.lng]);
 
   useEffect(() => {
-    if (!tripId) return;
+    if (!safetyTripId) return;
     let cancelled = false;
     let ws: WebSocket | null = null;
     wsJoinedRef.current = false;
 
     async function connectTelemetry() {
-      const ticket = await safetyApi.getSafetyTicket().catch(() => null);
+      const wsUrl = await safetyApi.socketUrl();
       if (cancelled) return;
-      const token = getAccessToken();
-      const wsUrl = getSafetyWsUrl(ticket);
-      if (!ticket && !token) return;
-
-      ws = new WebSocket(wsUrl, !ticket && token ? [`bearer.${token}`] : undefined);
+      ws = new WebSocket(wsUrl);
       wsRef.current = ws;
       ws.onopen = () => {
         setWsActive(true);
-        ws?.send(JSON.stringify({ v: 1, type: 'join', tripId }));
+        ws?.send(JSON.stringify({ v: 1, type: 'join', tripId: safetyTripId }));
       };
       ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data);
+          if (msg.type === 'deviation') setSafetyAlert(msg.level === 'normal' ? '' : 'Safety alert: ' + msg.level);
+          if (msg.type === 'sos') setSafetyAlert('Emergency SOS persisted. Safety coordinators notified.');
+          if (msg.type === 'error') setSafetyAlert('Safety connection: ' + msg.code);
           if (msg.type === 'joined') {
             wsJoinedRef.current = true;
             if (Array.isArray(msg.participants)) {
               setRoomCount(Math.max(1, msg.participants.length));
             }
-            broadcastStatusOverWs('in_progress');
             publishLatestRealLocation();
           }
         } catch {
@@ -302,7 +309,7 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
       wsRef.current?.close();
       ws?.close();
     };
-  }, [tripId, publishLatestRealLocation, broadcastStatusOverWs]);
+  }, [safetyTripId, publishLatestRealLocation, broadcastStatusOverWs]);
 
   useEffect(() => {
     setGpsStatus('acquiring');
@@ -333,6 +340,7 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
           speed: fix.speedMps,
           heading: fix.heading,
           accuracy: fix.accuracyM,
+          recordedAt: new Date(fix.timestampMs).toISOString(),
         };
         publishLatestRealLocation();
       },
@@ -433,7 +441,7 @@ export const ActiveDriverNavigation: React.FC<ActiveDriverNavigationProps> = ({
               <p className="text-xs font-bold leading-tight truncate mt-0.5">
                 {currentStreetName ? currentStreetName : `${originLabel} → ${destLabel}`}
               </p>
-              <p className="text-[10px] font-mono text-slate-300 truncate mt-0.5">{geoNotice}</p>
+              <p className="text-[10px] font-mono text-slate-300 truncate mt-0.5">{safetyAlert || geoNotice}</p>
             </div>
           </div>
 

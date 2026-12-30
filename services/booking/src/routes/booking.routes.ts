@@ -756,23 +756,20 @@ bookingRouter.patch('/trips/:id/status', requireAuth, requireRole('driver', 'adm
       );
     }
 
-    // Keep core.trips status synchronized with shuttle trip lifecycle (Contract C4)
-    await client
-      .query(
-        `INSERT INTO core.trips (id, kind, company_id, driver_user_id, status, planned_start, started_at, ended_at)
-         VALUES (
-           $1, 'shuttle', $2, $3, $4::text, now(),
-           CASE WHEN $4::text = 'in_progress' THEN now() ELSE NULL END,
-           CASE WHEN $4::text = 'completed' THEN now() ELSE NULL END
-         )
-         ON CONFLICT (id) DO UPDATE SET
-           status = EXCLUDED.status,
-           driver_user_id = COALESCE(EXCLUDED.driver_user_id, core.trips.driver_user_id),
-           started_at = CASE WHEN EXCLUDED.status = 'in_progress' AND core.trips.started_at IS NULL THEN now() ELSE core.trips.started_at END,
-           ended_at = CASE WHEN EXCLUDED.status = 'completed' THEN now() ELSE core.trips.ended_at END`,
-        [tripId, trip.company_id || 1, trip.driver_user_id || null, nextStatus]
-      )
-      .catch(() => {});
+    // Booking and core trip IDs are independent; synchronize only the mapped shuttle.
+    await client.query(
+      `INSERT INTO core.trips (kind, company_id, driver_user_id, status, planned_start, shuttle_trip_id, started_at, ended_at)
+       SELECT 'shuttle', $2, $3, $4::text, st.depart_at, st.id,
+         CASE WHEN $4::text='in_progress' THEN now() ELSE NULL END,
+         CASE WHEN $4::text='completed' THEN now() ELSE NULL END
+       FROM booking.shuttle_trips st WHERE st.id=$1
+       ON CONFLICT (shuttle_trip_id) DO UPDATE SET
+         status=EXCLUDED.status, driver_user_id=EXCLUDED.driver_user_id,
+         started_at=CASE WHEN EXCLUDED.status='in_progress' AND core.trips.started_at IS NULL
+           THEN now() ELSE core.trips.started_at END,
+         ended_at=CASE WHEN EXCLUDED.status='completed' THEN now() ELSE core.trips.ended_at END`,
+      [tripId, trip.company_id, trip.driver_user_id, nextStatus]
+    );
 
     await client.query('COMMIT');
     res.status(200).json({ trip: updated.rows[0] });

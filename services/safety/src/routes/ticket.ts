@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import jwt from 'jsonwebtoken';
+import { pool } from '../db/pool';
 import { config } from '../config';
 import { AuthUser, WsTicket } from '../types';
 
@@ -44,16 +45,18 @@ export function sendUnverified(res: Response) {
 
 export function verifyJwtToken(token: string): AuthUser | null {
   try {
-    const payload = jwt.verify(token, config.jwtSecret) as any;
+    const payload = jwt.verify(token, config.jwtSecret, { algorithms: ['HS256'] });
+    if (typeof payload === 'string') return null;
     const resolvedId = Number(payload.id ?? payload.userId ?? payload.sub);
     if (!Number.isInteger(resolvedId) || resolvedId <= 0) {
       return null;
     }
     return {
       id: resolvedId,
+      sessionExpires: payload.exp ? payload.exp * 1000 : undefined,
       email: payload.email,
       role: payload.role || 'employee',
-      companyId: payload.companyId ?? payload.company_id ?? null,
+      companyId: Number(payload.companyId ?? payload.company_id) || null,
       corporateVerified: payload.corporateVerified === true || payload.verified === true,
     };
   } catch {
@@ -78,11 +81,13 @@ ticketRouter.post('/ticket', (req: Request, res: Response) => {
     return sendUnverified(res);
   }
 
+  if (user.role === 'admin' && !user.companyId) return res.sendStatus(403);
   const ticket = uuidv4();
   const expiresAt = Date.now() + config.wsTicketTtlSec * 1000;
 
   ticketStore.set(ticket, {
     ticket,
+    sessionExpires: user.sessionExpires,
     userId: user.id,
     email: user.email,
     role: user.role,
@@ -97,3 +102,12 @@ ticketRouter.post('/ticket', (req: Request, res: Response) => {
     expiresAt: new Date(expiresAt).toISOString(),
   });
 });
+
+export async function currentAdmin(user: AuthUser) {
+  if (!user.companyId) return false;
+  const result = await pool.query(
+    "SELECT FROM core.users WHERE id=$1 AND company_id=$2 AND role='admin' AND corporate_verified",
+    [user.id, user.companyId]
+  );
+  return !!result.rowCount;
+}

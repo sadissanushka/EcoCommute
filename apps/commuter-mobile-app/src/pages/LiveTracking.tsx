@@ -3,8 +3,6 @@ import {
   bookingApi,
   routingApi,
   safetyApi,
-  getAccessToken,
-  getSafetyWsUrl,
   CarpoolTripDetails,
   RideMatchItem,
 } from '../api/client';
@@ -20,7 +18,8 @@ import { resolveActiveCommutePlan } from '../utils/commutePreferences';
 interface LiveTrackingProps {
   user?: User | null;
   tripId?: number;
-  onOpenSos: () => void;
+  tripKind?: 'shuttle' | 'carpool';
+  onOpenSos: (safetyTripId?: number) => void;
   onBack: () => void;
   onNavigateToBooking?: () => void;
   onNavigateToPreferences?: () => void;
@@ -29,6 +28,7 @@ interface LiveTrackingProps {
 export const LiveTracking: React.FC<LiveTrackingProps> = ({
   user,
   tripId: propTripId,
+  tripKind,
   onOpenSos,
   onNavigateToBooking,
   onNavigateToPreferences,
@@ -41,6 +41,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
   const proximityRadiusM = commutePlan.proximityRadiusM;
   const tripUpdatesEnabled = user?.preferences?.notifications?.tripUpdates ?? true;
   const [activeTripId, setActiveTripId] = useState<number | null>(propTripId ?? null);
+  const [safetyTripId, setSafetyTripId] = useState<number>();
   const [myBookings, setMyBookings] = useState<MyBooking[]>([]);
   const [myCarpoolMatches, setMyCarpoolMatches] = useState<RideMatchItem[]>([]);
   const [tripDetails, setTripDetails] = useState<ShuttleTrip | null>(null);
@@ -117,14 +118,18 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
     return () => stop();
   }, [retryUserGpsKey]);
 
-  const loadSingleTripContext = useCallback(async (targetId: number) => {
-    const [cp, sh, corridor, latestSnap] = await Promise.all([
-      routingApi.getCarpoolTrip(targetId).catch(() => null),
+  const loadSingleTripContext = useCallback(async (targetId: number, kind?: 'shuttle' | 'carpool') => {
+    setSafetyTripId(undefined);
+    const [cp, sh] = await Promise.all([
+      kind === 'shuttle' ? Promise.resolve(null) : routingApi.getCarpoolTrip(targetId).catch(() => null),
       bookingApi.getTripDetails(targetId).catch(() => null),
-      safetyApi.getCorridor(targetId).catch(() => [] as MapCoordinate[]),
-      safetyApi.getLatestTelemetry(targetId).catch(() => null),
     ]);
 
+    const resolved = cp ? targetId : await safetyApi.shuttleTrip(targetId);
+    const [corridor, latestSnap] = await Promise.all([
+      safetyApi.getCorridor(resolved, 'core'), safetyApi.getLatestTelemetry(resolved),
+    ]);
+    setSafetyTripId(resolved);
     if (cp) {
       setCarpoolDetails(cp);
       setTripDetails(null);
@@ -191,11 +196,13 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
       setAvailableTrips(trips);
 
       let targetTripId = propTripId;
+      let targetKind = tripKind;
 
       if (!targetTripId && ridesData.myMatches?.length > 0) {
         const liveMatch = ridesData.myMatches.find((m) => m.tripStatus === 'in_progress' && m.tripId);
         const anyMatch = ridesData.myMatches.find((m) => m.tripId);
         targetTripId = liveMatch?.tripId || anyMatch?.tripId;
+        targetKind = 'carpool';
       }
 
       if (!targetTripId && bookings.length > 0) {
@@ -203,30 +210,32 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
           (b) => b.status === 'confirmed' || b.status === 'boarded'
         );
         targetTripId = (activeBooking || bookings[0]).tripId;
+        targetKind = 'shuttle';
       }
 
       if (!targetTripId && ridesData.myOffers?.length > 0) {
         const liveOffer = ridesData.myOffers.find((o) => o.tripStatus === 'in_progress' && o.tripId);
-        if (liveOffer?.tripId) targetTripId = liveOffer.tripId;
+        if (liveOffer?.tripId) { targetTripId = liveOffer.tripId; targetKind = 'carpool'; }
       }
 
       if (!targetTripId && trips.length > 0) {
         targetTripId = trips[0].id;
+        targetKind = 'shuttle';
       }
 
       const resolvedTripId = targetTripId ?? null;
       setActiveTripId(resolvedTripId);
 
       if (resolvedTripId) {
-        await loadSingleTripContext(resolvedTripId);
+        await loadSingleTripContext(resolvedTripId, targetKind);
       }
     }
 
-    loadData();
+    loadData().catch(() => setSosErrorMsg('Trip authorization or tracking unavailable.'));
     return () => {
       isMounted = false;
     };
-  }, [propTripId, loadSingleTripContext]);
+  }, [propTripId, tripKind, loadSingleTripContext]);
 
   const activeStops = useMemo(
     () =>
@@ -280,8 +289,8 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
     }
   }, [vehicleLocation?.lat, vehicleLocation?.lng, activeStops]);
 
-  const handleSelectTrip = async (newTripId: number) => {
-    if (!newTripId || newTripId === activeTripId) return;
+  const handleSelectTrip = async (newTripId: number, kind?: 'shuttle' | 'carpool') => {
+    if (!newTripId || (newTripId === activeTripId && (kind === 'carpool') === Boolean(carpoolDetails))) return;
     setVehicleLocation(null);
     setRiderStreetName('');
     setDistFromRiderKm(null);
@@ -290,12 +299,12 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
     lastRoutedRiderRef.current = null;
     setTelemetry({ speedKmh: 0, distanceMeters: 0, isDeviated: false, anomalyMessage: null });
     setActiveTripId(newTripId);
-    await loadSingleTripContext(newTripId);
+    await loadSingleTripContext(newTripId, kind);
   };
 
   // Connect to Safety WebSocket room
   useEffect(() => {
-    if (!activeTripId) {
+    if (!safetyTripId) {
       setWsConnected(false);
       return;
     }
@@ -304,20 +313,15 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
     let ws: WebSocket | null = null;
 
     async function connectSocket() {
-      const ticket = await safetyApi.getSafetyTicket().catch(() => null);
+      const wsUrl = await safetyApi.socketUrl();
       if (cancelled) return;
-
-      const token = getAccessToken();
-      const wsUrl = getSafetyWsUrl(ticket);
-      if (!ticket && !token) return;
-
-      ws = new WebSocket(wsUrl, !ticket && token ? [`bearer.${token}`] : undefined);
+      ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
       ws.onopen = () => {
         if (!ws) return;
         setWsConnected(true);
-        ws.send(JSON.stringify({ v: 1, type: 'join', tripId: activeTripId }));
+        ws.send(JSON.stringify({ v: 1, type: 'join', tripId: safetyTripId }));
 
         keepaliveTimerRef.current = setInterval(() => {
           if (ws && ws.readyState === WebSocket.OPEN) {
@@ -401,8 +405,8 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
             setTelemetry((prev) => ({
               ...prev,
               distanceMeters: Math.round(Number(msg.distanceM ?? prev.distanceMeters)),
-              isDeviated: true,
-              anomalyMessage: msg.message || 'Corridor deviation detected by safety shield',
+              isDeviated: msg.level !== 'normal',
+              anomalyMessage: msg.level === 'normal' ? null : msg.message || 'Corridor deviation detected by safety shield',
             }));
           }
 
@@ -426,7 +430,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
       if (wsRef.current) wsRef.current.close();
       if (ws) ws.close();
     };
-  }, [activeTripId]);
+  }, [safetyTripId, tripUpdatesEnabled]);
 
   const handleTriggerSos = async () => {
     setSosStatus('sending');
@@ -435,7 +439,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
       const lat = userLocation?.lat ?? vehicleLocation?.lat;
       const lng = userLocation?.lng ?? vehicleLocation?.lng;
       await safetyApi.triggerSos({
-        ...(activeTripId ? { tripId: activeTripId } : {}),
+        ...(activeTripId ? { tripId: safetyTripId } : {}),
         ...(lat !== undefined && lng !== undefined ? { lat, lng } : {}),
         note: 'Live commute emergency assistance request from mobile web client',
       });
@@ -671,14 +675,14 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
 
           {totalTripChoices > 1 && (
             <select
-              value={activeTripId ?? ''}
-              onChange={(e) => handleSelectTrip(Number(e.target.value))}
+              value={activeTripId ? `${carpoolDetails ? 'carpool' : 'shuttle'}:${activeTripId}` : ''}
+              onChange={(e) => { const [kind, id] = e.target.value.split(':'); void handleSelectTrip(Number(id), kind as 'shuttle' | 'carpool'); }}
               className="text-xs font-semibold bg-surface-container-high text-on-surface border border-outline-variant/40 rounded-xl px-2 py-1.5 outline-none cursor-pointer max-w-[130px] truncate shrink-0"
             >
               {uniqueCarpoolOptions.length > 0 && (
                 <optgroup label="My Carpool Rides">
                   {uniqueCarpoolOptions.map((m) => (
-                    <option key={`cp-${m.tripId}`} value={m.tripId}>
+                    <option key={`cp-${m.tripId}`} value={`carpool:${m.tripId}`}>
                       Carpool #{m.tripId} · {m.originName} → {m.destinationName}
                     </option>
                   ))}
@@ -687,7 +691,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
               {myBookings.length > 0 && (
                 <optgroup label="My Booked Shuttles">
                   {myBookings.map((b) => (
-                    <option key={`mb-${b.id}`} value={b.tripId}>
+                    <option key={`mb-${b.id}`} value={`shuttle:${b.tripId}`}>
                       Trip #{b.tripId} - {b.routeName}
                     </option>
                   ))}
@@ -696,7 +700,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
               {availableTrips.length > 0 && (
                 <optgroup label="Corridor Shuttles">
                   {availableTrips.map((t) => (
-                    <option key={`tr-${t.id}`} value={t.id}>
+                    <option key={`tr-${t.id}`} value={`shuttle:${t.id}`}>
                       Trip #{t.id} - {t.routeName}
                     </option>
                   ))}
@@ -728,7 +732,7 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({
               </span>
             </div>
             <button
-              onClick={onOpenSos}
+              onClick={() => onOpenSos(safetyTripId)}
               className="bg-error text-on-error px-2.5 py-1 rounded-lg font-bold text-[11px] uppercase cursor-pointer shrink-0"
             >
               SOS

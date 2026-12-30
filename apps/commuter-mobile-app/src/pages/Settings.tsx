@@ -1,3 +1,4 @@
+import { SafetyPreferences } from '../components/SafetyPreferences';
 import React, { useState, useEffect } from 'react';
 import { User, getAvatarInitials } from '../types';
 import { authApi, bookingApi, walletApi } from '../api/client';
@@ -457,6 +458,7 @@ export const Settings: React.FC<SettingsProps> = ({
         </div>
       </div>
 
+      <SafetyPreferences />
       {/* Essential Settings List */}
       <div className="mt-6 flex flex-col gap-2">
         <button

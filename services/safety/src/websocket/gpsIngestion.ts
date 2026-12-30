@@ -1,147 +1,121 @@
-import { pool } from '../db/pool';
+import { z } from 'zod';
+import { transaction } from '../db/transaction';
+import { DEFAULT_DETECTOR_CONFIG, TripDetectorStateMachine } from '../detector/escalationLadder';
+import { pointToRouteDistanceMeters } from '../detector/routeDistance';
+import { sosService } from '../services/sosService';
+import { AuthUser, LocationMessageSchema } from '../types';
+import { roomManager } from './rooms';
 
-export interface BufferedGpsPoint {
-  tripId: number;
-  userId: number;
-  lat: number;
-  lng: number;
-  speedMps?: number;
-  heading?: number;
-  accuracyM?: number;
-  recordedAt: string;
+const MAX_AGE_MS = 120000;
+const CLOCK_SKEW_MS = 10000;
+type Fix = z.infer<typeof LocationMessageSchema>;
+
+export async function ingest(user: AuthUser, fix: Fix, telemetryRole: string = user.role) {
+  const { tripId, lat, lng, accuracy, speed, heading, recordedAt } = fix;
+  const age = Date.now() - Date.parse(recordedAt);
+  if (
+    !Number.isFinite(age) ||
+    age > MAX_AGE_MS ||
+    age < -CLOCK_SKEW_MS ||
+    accuracy > DEFAULT_DETECTOR_CONFIG.maxAccuracyMeters
+  )
+    return;
+  const { id: userId, companyId } = user;
+  const role = telemetryRole;
+  const result = await transaction(async (db) => {
+    // Acquire before reading the watermark. A competing connection must see our commit.
+    const trip = await db.query(
+      "SELECT id FROM core.trips WHERE id=$1 AND company_id=$2 AND status NOT IN ('completed','cancelled') FOR UPDATE",
+      [tripId, companyId]
+    );
+    if (!trip.rowCount) return;
+    const inserted = await db.query(
+      `INSERT INTO safety.tracking_points
+    (trip_id,user_id,geom,speed_mps,heading,accuracy_m,recorded_at)
+    SELECT $1,$2,ST_SetSRID(ST_MakePoint($3,$4),4326),$5,$6,$7,$8
+    WHERE NOT EXISTS (SELECT FROM safety.tracking_points WHERE trip_id=$1 AND recorded_at >= $8)`,
+      [tripId, userId, lng, lat, speed, heading, accuracy, recordedAt]
+    );
+    if (!inserted.rowCount) return;
+    const {
+      rows: [route],
+    } = await db.query(
+      `SELECT ST_AsGeoJSON(geom)::jsonb AS line,detector_state
+     FROM safety.route_boundaries WHERE trip_id=$1 FOR UPDATE`,
+      [tripId]
+    );
+    if (!(route?.line?.coordinates?.length >= 2)) return { distanceM: null };
+    const { minDistanceMeters: distanceM } = pointToRouteDistanceMeters(fix, route.line.coordinates);
+    const detector = new TripDetectorStateMachine();
+    const state = route.detector_state;
+    if (state) {
+      detector.currentState = state.currentState;
+      detector.consecutiveNormalCount = state.consecutiveNormal;
+      detector.consecutiveMildCount = state.consecutiveMild;
+      detector.consecutiveSevereCount = state.consecutiveSevere;
+    }
+    const transition = detector.processPoint(distanceM, accuracy);
+    await db.query('UPDATE safety.route_boundaries SET detector_state=$2 WHERE trip_id=$1', [
+      tripId,
+      transition,
+    ]);
+    if (transition.previousState === transition.currentState) return { distanceM };
+    const level = transition.currentState.toLowerCase();
+    const incident =
+      level === 'auto_sos'
+        ? await sosService.record(db, {
+            userId,
+            tripId,
+            companyId,
+            lat,
+            lng,
+            trigger: 'auto_anomaly',
+            note: `Vehicle ${Math.round(distanceM)} m off route after ${transition.consecutiveSevere} severe fixes`,
+          })
+        : undefined;
+    const {
+      rows: [log],
+    } = await db.query(
+      `INSERT INTO safety.anomaly_log(trip_id,user_id,level,distance_m,geom,details)
+     VALUES ($1,$2,$3,$4,ST_SetSRID(ST_MakePoint($5,$6),4326),$7) RETURNING id,created_at`,
+      [
+        tripId,
+        userId,
+        level,
+        distanceM,
+        lng,
+        lat,
+        { ...transition, accuracy, recordedAt, eventId: incident?.event.id },
+      ]
+    );
+    return {
+      distanceM,
+      incident,
+      alert: {
+        v: 1,
+        tripId,
+        userId,
+        level,
+        distanceM,
+        lat,
+        lng,
+        anomalyId: Number(log.id),
+        consecutivePoints: transition.consecutiveMild,
+        eventId: incident?.event.id,
+        timestamp: log.created_at,
+      },
+    };
+  });
+  if (!result) return;
+  const room = 'trip:' + tripId,
+    admins = 'company-admins:' + companyId;
+  roomManager.updateParticipantLocation(tripId, userId, role, fix);
+  const position = { ...fix, userId, role, distanceMeters: result.distanceM };
+  roomManager.broadcastToRoom(room, position);
+  roomManager.broadcastToRoom(admins, position);
+  if (result.alert) {
+    roomManager.broadcastToRoom(room, { ...result.alert, type: 'deviation' });
+    roomManager.broadcastToRoom(admins, { ...result.alert, type: 'admin_alert' });
+  }
+  if (result.incident?.created) sosService.publish(result.incident.event);
 }
-
-export class GpsIngestionBuffer {
-  private buffer: BufferedGpsPoint[] = [];
-  private flushIntervalTimer: NodeJS.Timeout | null = null;
-  private readonly maxBufferSize: number = 20;
-  private readonly flushIntervalMs: number = 1500;
-
-  constructor() {
-    this.flushIntervalTimer = setInterval(() => {
-      this.flush().catch((err) => {
-        console.error('[GpsIngestionBuffer] Periodic flush error:', err.message);
-      });
-    }, this.flushIntervalMs);
-    this.flushIntervalTimer.unref();
-  }
-
-  /**
-   * Enqueues a point into the ingestion buffer.
-   * Discards points with accuracy > 100 meters.
-   */
-  public enqueue(point: BufferedGpsPoint): boolean {
-    if (
-      !Number.isFinite(point.lat) ||
-      !Number.isFinite(point.lng) ||
-      point.lat < -90 ||
-      point.lat > 90 ||
-      point.lng < -180 ||
-      point.lng > 180
-    ) {
-      return false;
-    }
-
-    if (point.accuracyM !== undefined && (!Number.isFinite(point.accuracyM) || point.accuracyM > 100.0 || point.accuracyM < 0)) {
-      return false; // filtered out
-    }
-
-    this.buffer.push(point);
-
-    if (this.buffer.length >= this.maxBufferSize) {
-      this.flush().catch((err) => {
-        console.error('[GpsIngestionBuffer] Buffer size trigger flush error:', err.message);
-      });
-    }
-
-    return true;
-  }
-
-  /**
-   * Batch inserts queued points into safety.tracking_points table.
-   */
-  public async flush(): Promise<number> {
-    if (this.buffer.length === 0) return 0;
-
-    const pointsToInsert = [...this.buffer];
-    this.buffer = [];
-
-    const tripIds: number[] = [];
-    const userIds: number[] = [];
-    const lngs: number[] = [];
-    const lats: number[] = [];
-    const speeds: (number | null)[] = [];
-    const headings: (number | null)[] = [];
-    const accuracies: (number | null)[] = [];
-    const timestamps: string[] = [];
-
-    for (const p of pointsToInsert) {
-      tripIds.push(p.tripId);
-      userIds.push(p.userId);
-      lngs.push(p.lng);
-      lats.push(p.lat);
-      speeds.push(p.speedMps !== undefined ? p.speedMps : null);
-      headings.push(p.heading !== undefined ? p.heading : null);
-      accuracies.push(p.accuracyM !== undefined ? p.accuracyM : null);
-      timestamps.push(p.recordedAt);
-    }
-
-    try {
-      const query = `
-        INSERT INTO safety.tracking_points (
-          trip_id, user_id, geom, speed_mps, heading, accuracy_m, recorded_at
-        )
-        SELECT 
-          t.trip_id,
-          t.user_id,
-          ST_SetSRID(ST_MakePoint(t.lng, t.lat), 4326),
-          t.speed,
-          t.heading,
-          t.accuracy,
-          t.recorded_at::timestamptz
-        FROM UNNEST(
-          $1::bigint[],
-          $2::bigint[],
-          $3::float8[],
-          $4::float8[],
-          $5::real[],
-          $6::real[],
-          $7::real[],
-          $8::text[]
-        ) AS t(trip_id, user_id, lng, lat, speed, heading, accuracy, recorded_at)
-      `;
-
-      await pool.query(query, [
-        tripIds,
-        userIds,
-        lngs,
-        lats,
-        speeds,
-        headings,
-        accuracies,
-        timestamps,
-      ]);
-
-      return pointsToInsert.length;
-    } catch {
-      // Re-queue on transient failure up to overflow cap in non-test environments
-      if (process.env.NODE_ENV !== 'test' && this.buffer.length + pointsToInsert.length <= 200) {
-        this.buffer.unshift(...pointsToInsert);
-      }
-      return 0;
-    }
-  }
-
-  public get pendingCount(): number {
-    return this.buffer.length;
-  }
-
-  public stop(): void {
-    if (this.flushIntervalTimer) {
-      clearInterval(this.flushIntervalTimer);
-      this.flushIntervalTimer = null;
-    }
-  }
-}
-
-export const gpsBuffer = new GpsIngestionBuffer();

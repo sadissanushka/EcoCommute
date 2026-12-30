@@ -129,14 +129,14 @@ describe('Routing Engine API Endpoints', () => {
     const unauthRes = await request(app).post('/rides').send({});
     expect(unauthRes.status).toBe(401);
 
-    const token = signTestJwt({ userId: 10, email: 'driver10@syscolabs.com', role: 'driver' });
+    const token = signTestJwt({ userId: 2, email: 'driver1@syscolabs.com', role: 'driver' });
 
     const postOffer = await request(app)
       .post('/rides')
       .set('Authorization', `Bearer ${token}`)
       .send({
         type: 'offer',
-        userId: '10',
+        userId: '2',
         userName: 'Test Driver',
         origin: { lat: 6.9040, lng: 79.9540 },
         destination: { lat: 6.9344, lng: 79.8428 },
@@ -145,12 +145,13 @@ describe('Routing Engine API Endpoints', () => {
       });
     expect(postOffer.status).toBe(201);
 
+    const rider = signTestJwt({ userId: 5, email: 'emp1@syscolabs.com' });
     const postRequest = await request(app)
       .post('/rides')
-      .set('Authorization', `Bearer ${token}`)
+      .set('Authorization', `Bearer ${rider}`)
       .send({
         type: 'request',
-        userId: '11',
+        userId: '5',
         userName: 'Test Rider',
         origin: { lat: 6.8980, lng: 79.9210 },
         destination: { lat: 6.9344, lng: 79.8428 },
@@ -164,14 +165,14 @@ describe('Routing Engine API Endpoints', () => {
 
     const matchesRes = await request(app)
       .get(`/matches?rideId=${requestId}`)
-      .set('Authorization', `Bearer ${token}`);
+      .set('Authorization', `Bearer ${rider}`);
     expect(matchesRes.status).toBe(200);
     expect(matchesRes.body.matchesCount).toBeGreaterThanOrEqual(1);
 
     const confirmRes = await request(app)
       .post('/matches/confirm')
-      .set('Authorization', `Bearer ${token}`)
-      .send({ offerId, requestId, tripId: 1 });
+      .set('Authorization', `Bearer ${rider}`)
+      .send({ offerId, requestId });
     expect(confirmRes.status).toBe(200);
     expect(confirmRes.body.match.status).toBe('confirmed');
   });

@@ -3,6 +3,8 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci --fetch-retries=5 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=120000 --fetch-timeout=300000
 COPY . .
+ARG VITE_API_BASE
+ARG VITE_SAFETY_WS_URL
 RUN npm run build
 
 FROM nginx:alpine

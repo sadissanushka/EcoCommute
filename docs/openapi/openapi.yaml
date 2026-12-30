@@ -7,9 +7,9 @@ info:
     Managed by Chamara WPR (Module 2). Serves all module consumers (Mobile App shell,
     Web Dashboards, Internal Service-to-Service).
 servers:
-  - url: http://localhost:8080
+  - url: http://localhost:18080
     description: Local API Gateway Edge
-  - url: http://localhost:8080/api/v1
+  - url: http://localhost:18080/api/v1
     description: Local API Gateway Versioned Edge
 
 security:
@@ -406,6 +406,294 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/LatLng'
+
+  /safety/ticket:
+    post:
+      summary: Issue one WebSocket ticket
+      description: Verified bearer required. Verified account.
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              example: {"ticket":"uuid","expiresIn":30}
+        '403': {description: Access denied}
+        '503': {description: Service unavailable}
+  /safety/shuttles/{id}:
+    post:
+      summary: Resolve a booking shuttle to a core trip
+      description: Verified bearer required. Booked rider, assigned driver, participant or company admin.
+      parameters:
+        - {"name":"id","in":"path","required":true,"schema":{"type":"integer"}}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              example: {"tripId":1}
+        '403': {description: Access denied}
+        '503': {description: Service unavailable}
+  /safety/latest/{tripId}:
+    get:
+      summary: Read last accepted fix
+      description: Verified bearer required. Trip access.
+      parameters:
+        - {"name":"tripId","in":"path","required":true,"schema":{"type":"integer"}}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              example: {"tripId":1,"location":{"lat":6.9,"lng":79.95}}
+        '403': {description: Access denied}
+        '503': {description: Service unavailable}
+  /safety/corridor/{tripId}:
+    get:
+      summary: Read planned corridor
+      description: Verified bearer required. Trip access.
+      parameters:
+        - {"name":"tripId","in":"path","required":true,"schema":{"type":"integer"}}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              example: {"tripId":1,"coordinates":[{"lat":6.9,"lng":79.95},{"lat":6.93,"lng":79.84}]}
+        '403': {description: Access denied}
+        '503': {description: Service unavailable}
+  /safety/anomalies:
+    get:
+      summary: Page through transitions
+      description: Verified bearer required. Company admin or trip access with tripId.
+      parameters:
+        - {"name":"limit","in":"query","required":false,"schema":{"type":"integer"}}
+        - {"name":"offset","in":"query","required":false,"schema":{"type":"integer"}}
+        - {"name":"from","in":"query","required":false,"schema":{"type":"string"}}
+        - {"name":"to","in":"query","required":false,"schema":{"type":"string"}}
+        - {"name":"tripId","in":"query","required":false,"schema":{"type":"integer"}}
+        - {"name":"level","in":"query","required":false,"schema":{"type":"string"}}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              example: {"items":[{"id":"8","level":"warning","distance_m":312}],"limit":25,"offset":0}
+        '403': {description: Access denied}
+        '503': {description: Service unavailable}
+  /safety/anomalies/{tripId}:
+    get:
+      summary: Read trip transitions
+      description: Verified bearer required. Trip access.
+      parameters:
+        - {"name":"tripId","in":"path","required":true,"schema":{"type":"integer"}}
+        - {"name":"limit","in":"query","required":false,"schema":{"type":"integer"}}
+        - {"name":"offset","in":"query","required":false,"schema":{"type":"integer"}}
+        - {"name":"from","in":"query","required":false,"schema":{"type":"string"}}
+        - {"name":"to","in":"query","required":false,"schema":{"type":"string"}}
+        - {"name":"level","in":"query","required":false,"schema":{"type":"string"}}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              example: {"items":[{"id":"8","level":"warning","distance_m":312}],"limit":25,"offset":0}
+        '403': {description: Access denied}
+        '503': {description: Service unavailable}
+  /safety/admin/incidents:
+    get:
+      summary: Read company totals and filtered incidents
+      description: Verified bearer required. Company admin.
+      parameters:
+        - {"name":"limit","in":"query","required":false,"schema":{"type":"integer"}}
+        - {"name":"offset","in":"query","required":false,"schema":{"type":"integer"}}
+        - {"name":"from","in":"query","required":false,"schema":{"type":"string"}}
+        - {"name":"to","in":"query","required":false,"schema":{"type":"string"}}
+        - {"name":"tripId","in":"query","required":false,"schema":{"type":"integer"}}
+        - {"name":"status","in":"query","required":false,"schema":{"type":"string"}}
+        - {"name":"trigger","in":"query","required":false,"schema":{"type":"string"}}
+        - {"name":"key","in":"query","required":false,"schema":{"type":"string"}}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              example: {"summary":{"active":1,"pending":1,"warnings":0,"alerts":0,"today":0},"items":[{"key":"sos-42","id":42,"trigger":"manual","status":"open","trip_id":1}]}
+        '403': {description: Access denied}
+        '503': {description: Service unavailable}
+  /sos:
+    post:
+      summary: Record or reuse a manual incident
+      description: Verified bearer required. Verified reporter, trip access if supplied.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","properties":{"tripId":{"type":"integer"},"lat":{"type":"number"},"lng":{"type":"number"},"note":{"type":"string"}},"required":[],"additionalProperties":false}
+            example: {"tripId":1,"lat":6.9,"lng":79.95,"note":"Synthetic drill"}
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              example: {"status":"success","event":{"id":42,"tripId":1,"status":"open","trigger":"manual"}}
+        '403': {description: Access denied}
+        '503': {description: Service unavailable}
+  /sos/active:
+    get:
+      summary: List unresolved reports
+      description: Verified bearer required. Company admin or own reports.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              example: {"count":1,"events":[{"id":42,"tripId":1,"status":"open","trigger":"manual"}]}
+        '403': {description: Access denied}
+        '503': {description: Service unavailable}
+  /sos/{id}/ack:
+    post:
+      summary: Acknowledge an open incident
+      description: Verified bearer required. Company admin.
+      parameters:
+        - {"name":"id","in":"path","required":true,"schema":{"type":"integer"}}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              example: {"status":"acknowledged","event":{"id":42,"status":"acknowledged"}}
+        '403': {description: Access denied}
+        '503': {description: Service unavailable}
+  /sos/{id}/resolve:
+    post:
+      summary: Resolve an active incident
+      description: Verified bearer required. Company admin or reporter.
+      parameters:
+        - {"name":"id","in":"path","required":true,"schema":{"type":"integer"}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","properties":{"note":{"type":"string","minLength":3,"maxLength":1000}},"required":["note"]}
+            example: {"note":"Test completed"}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              example: {"status":"resolved","event":{"id":42,"status":"resolved"}}
+        '403': {description: Access denied}
+        '503': {description: Service unavailable}
+  /safety/preferences:
+    get:
+      summary: Read saved restriction and eligibility
+      description: Verified bearer required. Own account.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              example: {"womenOnly":true,"eligible":true}
+        '403': {description: Access denied}
+        '503': {description: Service unavailable}
+    put:
+      summary: Save restriction while preserving contacts
+      description: Verified bearer required. Own account.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","properties":{"womenOnly":{"type":"boolean"}},"required":["womenOnly"],"additionalProperties":false}
+            example: {"womenOnly":true}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              example: {"womenOnly":true,"eligible":true}
+        '403': {description: Access denied}
+        '503': {description: Service unavailable}
+  /rides:
+    get:
+      summary: List masked rides without private eligibility
+      description: Verified bearer required. Verified company member.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              example: {"offers":[],"requests":[]}
+        '403': {description: Access denied}
+        '503': {description: Service unavailable}
+    post:
+      summary: Publish an offer or request with the effective restriction
+      description: Verified bearer required. Verified company member.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","properties":{"type":{"type":"string","enum":["offer","request"]},"origin":{"type":"object"},"destination":{"type":"object"},"womenOnly":{"type":"boolean"},"seats":{"type":"integer"}},"required":["type","origin","destination"]}
+            example: {"type":"request","origin":{"lat":6.9,"lng":79.95},"destination":{"lat":6.93,"lng":79.84},"womenOnly":true,"seats":1}
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              example: {"data":{"id":"request-db-9","womenOnly":true}}
+        '403': {description: Access denied}
+        '503': {description: Service unavailable}
+  /matches:
+    get:
+      summary: Rank compatible candidates
+      description: Verified bearer required. Ride owner.
+      parameters:
+        - {"name":"rideId","in":"query","required":false,"schema":{"type":"string"}}
+        - {"name":"requestId","in":"query","required":false,"schema":{"type":"string"}}
+        - {"name":"offerId","in":"query","required":false,"schema":{"type":"string"}}
+        - {"name":"greedy","in":"query","required":false,"schema":{"type":"string"}}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              example: {"matchesCount":1,"matches":[{"offerId":"offer-db-8","requestId":"request-db-9"}]}
+        '403': {description: Access denied}
+        '503': {description: Service unavailable}
+    post:
+      summary: Evaluate a supplied pair against account restrictions
+      description: Verified bearer required. One of the pair.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","properties":{"offer":{"type":"object"},"request":{"type":"object"}},"required":["offer","request"]}
+            example: {"offer":{"origin":{"lat":6.9,"lng":79.95},"destination":{"lat":6.93,"lng":79.84},"womenOnly":true,"id":"o","userId":"10"},"request":{"origin":{"lat":6.9,"lng":79.95},"destination":{"lat":6.93,"lng":79.84},"womenOnly":true,"id":"r","userId":"7"}}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              example: {"matched":true,"match":{"offerId":"o","requestId":"r"}}
+        '403': {description: Access denied}
+        '503': {description: Service unavailable}
+  /matches/confirm:
+    post:
+      summary: Recheck eligibility and commit the carpool
+      description: Verified bearer required. One of the pair.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","properties":{"offerId":{"type":"string"},"requestId":{"type":"string"},"tripId":{"type":"integer","minimum":1}},"required":["offerId","requestId"]}
+            example: {"offerId":"offer-db-8","requestId":"request-db-9"}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              example: {"tripId":23,"match":{"offerId":"offer-db-8","requestId":"request-db-9","status":"confirmed"},"routeBoundaryPublished":true}
+        '403': {description: Access denied}
+        '503': {description: Service unavailable}
 
 components:
   securitySchemes:

@@ -1,3 +1,4 @@
+import { profiles, EligibilityError, resolvePreference } from './eligibility.js';
 import { LatLng } from '../types/index.js';
 import { RoadGraph } from '../graph/graph.js';
 import { findShortestPathAStar } from '../routing/astar.js';
@@ -151,7 +152,6 @@ export class RouteOverlapMatcher {
   private requests: Map<string, RideRequest> = new Map();
   private confirmedMatches: Map<string, MatchCandidate> = new Map();
   private legRouteCache: Map<string, { distanceM: number; path: LatLng[] }> = new Map();
-  private localSyntheticTripSeq = 50000;
 
   constructor(detourLimitMeters: number = 2500, graph?: RoadGraph) {
     this.detourLimitMeters = detourLimitMeters;
@@ -175,7 +175,7 @@ export class RouteOverlapMatcher {
     if (process.env.NODE_ENV === 'test') return;
     try {
       await pool.query(`
-        ALTER TABLE public.ride_offers
+        ALTER TABLE ride_offers
           ADD COLUMN IF NOT EXISTS user_name TEXT,
           ADD COLUMN IF NOT EXISTS origin_name TEXT,
           ADD COLUMN IF NOT EXISTS destination_name TEXT,
@@ -186,7 +186,7 @@ export class RouteOverlapMatcher {
           ADD COLUMN IF NOT EXISTS trip_id BIGINT REFERENCES core.trips(id) ON DELETE SET NULL,
           ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'open';
 
-        ALTER TABLE public.ride_requests
+        ALTER TABLE ride_requests
           ADD COLUMN IF NOT EXISTS user_name TEXT,
           ADD COLUMN IF NOT EXISTS origin_name TEXT,
           ADD COLUMN IF NOT EXISTS destination_name TEXT,
@@ -195,12 +195,12 @@ export class RouteOverlapMatcher {
           ADD COLUMN IF NOT EXISTS seats_needed INT NOT NULL DEFAULT 1,
           ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'open';
 
-        ALTER TABLE public.matches
+        ALTER TABLE matches
           ADD COLUMN IF NOT EXISTS trip_id BIGINT REFERENCES core.trips(id) ON DELETE SET NULL,
           ADD COLUMN IF NOT EXISTS direct_distance_m FLOAT,
           ADD COLUMN IF NOT EXISTS co2_saved_kg FLOAT;
 
-        CREATE UNIQUE INDEX IF NOT EXISTS uq_matches_offer_request ON public.matches(offer_id, request_id);
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_matches_offer_request ON matches(offer_id, request_id);
       `);
     } catch {
       // Standalone mode without PostGIS
@@ -380,12 +380,10 @@ export class RouteOverlapMatcher {
   }
 
   private async createCoreCarpoolTrip(driverUserId: number, path: LatLng[]): Promise<number | null> {
-    if (process.env.NODE_ENV === 'test') {
-      return ++this.localSyntheticTripSeq;
-    }
     try {
       const userRes = await pool.query(`SELECT company_id FROM core.users WHERE id = $1`, [driverUserId]);
-      const companyId = userRes.rows[0]?.company_id ?? 1;
+      const companyId = userRes.rows[0]?.company_id;
+      if (!companyId) throw new EligibilityError();
 
       const tripRes = await pool.query(
         `INSERT INTO core.trips (kind, company_id, driver_user_id, status, planned_start)
@@ -413,8 +411,8 @@ export class RouteOverlapMatcher {
       }
 
       return tripId;
-    } catch {
-      return null;
+    } catch (error) {
+      throw error;
     }
   }
 
@@ -456,59 +454,55 @@ export class RouteOverlapMatcher {
     offer.tripStatus = offer.tripStatus || 'scheduled';
 
     const parsedUserId = Number(offer.userId);
+    offer.womenOnly = await resolvePreference(offer.userId, !!offer.womenOnly);
     if (Number.isInteger(parsedUserId) && parsedUserId > 0) {
       const createdTripId = await this.createCoreCarpoolTrip(parsedUserId, directRoute.path);
       if (createdTripId) {
         offer.tripId = createdTripId;
       }
 
-      if (process.env.NODE_ENV !== 'test') {
-        try {
-          // Look up user full_name if userName wasn't provided
-          if (!offer.userName || offer.userName === 'Corporate Driver') {
-            const uRes = await pool.query(`SELECT full_name FROM core.users WHERE id = $1`, [parsedUserId]);
-            if (uRes.rows[0]?.full_name) {
-              offer.userName = uRes.rows[0].full_name;
-            }
-          }
-
-          const ins = await pool.query(
-            `INSERT INTO ride_offers (
-               user_id, user_name, origin_name, destination_name,
-               origin, destination, time_label, recurring, women_only,
-               seats_available, seats_total, vehicle, trip_id, status
-             )
-             VALUES (
-               $1, $2, $3, $4,
-               ST_SetSRID(ST_MakePoint($5, $6), 4326),
-               ST_SetSRID(ST_MakePoint($7, $8), 4326),
-               $9, $10, $11, $12, $13, $14, $15, 'open'
-             )
-             RETURNING id`,
-            [
-              parsedUserId,
-              offer.userName || 'Corporate Driver',
-              offer.originName,
-              offer.destinationName,
-              offer.origin.lng,
-              offer.origin.lat,
-              offer.destination.lng,
-              offer.destination.lat,
-              offer.timeWindowStart || '08:00 AM',
-              Boolean(offer.recurring),
-              Boolean(offer.womenOnly),
-              offer.seatsAvailable ?? 3,
-              offer.seatsTotal ?? 3,
-              offer.vehicle || 'Corporate Carpool Sedan',
-              offer.tripId ?? null,
-            ]
-          );
-          if (ins.rows[0]?.id) {
-            offer.dbId = Number(ins.rows[0].id);
-          }
-        } catch {
-          // Fallback if DB columns or connection unavailable
+      // Look up user full_name if userName wasn't provided
+      if (!offer.userName || offer.userName === 'Corporate Driver') {
+        const uRes = await pool.query(`SELECT full_name FROM core.users WHERE id = $1`, [parsedUserId]);
+        if (uRes.rows[0]?.full_name) {
+          offer.userName = uRes.rows[0].full_name;
         }
+      }
+
+      const ins = await pool.query(
+        `INSERT INTO ride_offers (
+           user_id, user_name, origin_name, destination_name,
+           origin, destination, time_label, recurring, women_only,
+           seats_available, seats_total, vehicle, trip_id, status
+         )
+         VALUES (
+           $1, $2, $3, $4,
+           ST_SetSRID(ST_MakePoint($5, $6), 4326),
+           ST_SetSRID(ST_MakePoint($7, $8), 4326),
+           $9, $10, $11, $12, $13, $14, $15, 'open'
+         )
+         RETURNING id`,
+        [
+          parsedUserId,
+          offer.userName || 'Corporate Driver',
+          offer.originName,
+          offer.destinationName,
+          offer.origin.lng,
+          offer.origin.lat,
+          offer.destination.lng,
+          offer.destination.lat,
+          offer.timeWindowStart || '08:00 AM',
+          Boolean(offer.recurring),
+          Boolean(offer.womenOnly),
+          offer.seatsAvailable ?? 3,
+          offer.seatsTotal ?? 3,
+          offer.vehicle || 'Corporate Carpool Sedan',
+          offer.tripId ?? null,
+        ]
+      );
+      if (ins.rows[0]?.id) {
+        offer.dbId = Number(ins.rows[0].id);
+        offer.id = 'offer-db-' + offer.dbId;
       }
     }
 
@@ -524,46 +518,44 @@ export class RouteOverlapMatcher {
     req.destinationName = resolveLocationName(req.destination, req.destinationName);
 
     const parsedUserId = Number(req.userId);
-    if (process.env.NODE_ENV !== 'test' && Number.isInteger(parsedUserId) && parsedUserId > 0) {
-      try {
-        if (!req.userName || req.userName === 'Commuter Employee') {
-          const uRes = await pool.query(`SELECT full_name FROM core.users WHERE id = $1`, [parsedUserId]);
-          if (uRes.rows[0]?.full_name) {
-            req.userName = uRes.rows[0].full_name;
-          }
+    req.womenOnly = await resolvePreference(req.userId, !!req.womenOnly);
+    if (Number.isInteger(parsedUserId) && parsedUserId > 0) {
+      if (!req.userName || req.userName === 'Commuter Employee') {
+        const uRes = await pool.query(`SELECT full_name FROM core.users WHERE id = $1`, [parsedUserId]);
+        if (uRes.rows[0]?.full_name) {
+          req.userName = uRes.rows[0].full_name;
         }
+      }
 
-        const ins = await pool.query(
-          `INSERT INTO ride_requests (
-             user_id, user_name, origin_name, destination_name,
-             origin, destination, time_label, women_only, seats_needed, status
-           )
-           VALUES (
-             $1, $2, $3, $4,
-             ST_SetSRID(ST_MakePoint($5, $6), 4326),
-             ST_SetSRID(ST_MakePoint($7, $8), 4326),
-             $9, $10, $11, 'open'
-           )
-           RETURNING id`,
-          [
-            parsedUserId,
-            req.userName || 'Commuter Employee',
-            req.originName,
-            req.destinationName,
-            req.origin.lng,
-            req.origin.lat,
-            req.destination.lng,
-            req.destination.lat,
-            req.timeWindowStart || '08:00 AM',
-            Boolean(req.womenOnly),
-            req.seatsNeeded ?? 1,
-          ]
-        );
-        if (ins.rows[0]?.id) {
-          req.dbId = Number(ins.rows[0].id);
-        }
-      } catch {
-        // Standalone mode fallback
+      const ins = await pool.query(
+        `INSERT INTO ride_requests (
+           user_id, user_name, origin_name, destination_name,
+           origin, destination, time_label, women_only, seats_needed, status
+         )
+         VALUES (
+           $1, $2, $3, $4,
+           ST_SetSRID(ST_MakePoint($5, $6), 4326),
+           ST_SetSRID(ST_MakePoint($7, $8), 4326),
+           $9, $10, $11, 'open'
+         )
+         RETURNING id`,
+        [
+          parsedUserId,
+          req.userName || 'Commuter Employee',
+          req.originName,
+          req.destinationName,
+          req.origin.lng,
+          req.origin.lat,
+          req.destination.lng,
+          req.destination.lat,
+          req.timeWindowStart || '08:00 AM',
+          Boolean(req.womenOnly),
+          req.seatsNeeded ?? 1,
+        ]
+      );
+      if (ins.rows[0]?.id) {
+        req.dbId = Number(ins.rows[0].id);
+        req.id = 'request-db-' + req.dbId;
       }
     }
 
@@ -610,7 +602,6 @@ export class RouteOverlapMatcher {
   }
 
   public async syncTripStatusesFromDb(): Promise<void> {
-    if (process.env.NODE_ENV === 'test') return;
     const tripIds = Array.from(
       new Set(
         Array.from(this.offers.values())
@@ -722,28 +713,9 @@ export class RouteOverlapMatcher {
 
   /**
    * Cross-Module Contract C3: Reads `safety.safety_preferences.women_only`
-   * from PostgreSQL when available, falling back to the request flag offline.
+   * from PostgreSQL and enforces current account eligibility.
    */
-  public async resolveWomenOnlyPreference(userId: string, fallbackFlag: boolean): Promise<boolean> {
-    if (process.env.NODE_ENV === 'test') return fallbackFlag;
-    const numericId = parseInt(String(userId).replace(/\D/g, ''), 10);
-    if (!numericId || Number.isNaN(numericId)) return fallbackFlag;
-    try {
-      const res = await pool.query(
-        `SELECT sp.women_only, u.gender
-         FROM core.users u
-         LEFT JOIN safety.safety_preferences sp ON sp.user_id = u.id
-         WHERE u.id = $1`,
-        [numericId]
-      );
-      if (res.rows.length > 0) {
-        return Boolean(res.rows[0].women_only) || fallbackFlag;
-      }
-    } catch {
-      // Standalone mode fallback
-    }
-    return fallbackFlag;
-  }
+  public resolveWomenOnlyPreference = resolvePreference;
 
   /**
    * Computes road-network distance and polyline between two coordinates using spatial-snapped A*
@@ -802,6 +774,7 @@ export class RouteOverlapMatcher {
    * Filter candidates based on preferences (e.g., women-only filter & seat capacity).
    */
   public canMatch(offer: RideOffer, request: RideRequest): boolean {
+    if (offer.userId === request.userId) return false;
     if (offer.tripStatus === 'completed' || offer.tripStatus === 'cancelled') {
       return false;
     }
@@ -978,148 +951,114 @@ export class RouteOverlapMatcher {
     return selected;
   }
 
-  /**
-   * Confirms a match, decrements seat capacity, registers both driver & passenger in
-   * `core.trip_participants`, persists to `matches`, and publishes the planned polyline
-   * to `safety.route_boundaries` for Module 4's deviation detector & live tracking (Contract C2).
-   */
-  public async confirmMatch(
-    offerId: string,
-    requestId: string,
-    explicitTripId?: number
-  ): Promise<{ match: MatchCandidate; tripId?: number; routeBoundaryPublished: boolean } | null> {
-    const offer = this.offers.get(offerId);
-    const request = this.requests.get(requestId);
-    if (!offer || !request) {
-      return null;
-    }
-
-    const pairKey = `${offerId}:${requestId}`;
-    const alreadyConfirmed = this.confirmedMatches.get(pairKey);
-    if (alreadyConfirmed) {
-      return {
-        match: alreadyConfirmed,
-        tripId: alreadyConfirmed.tripId ?? offer.tripId,
-        routeBoundaryPublished: true,
-      };
-    }
-
-    const match = this.evaluateMatch(offer, request);
-    if (!match) {
-      return null;
-    }
-
-    // Resolve carpool tripId: prefer offer's own carpool tripId unless caller explicitly supplied one
-    // (Ignore legacy hardcoded tripId=1 when offer already has its own dedicated carpool tripId!)
-    let resolvedTripId =
-      offer.tripId && (!explicitTripId || explicitTripId === 1)
-        ? offer.tripId
-        : explicitTripId || offer.tripId;
-
-    const path =
-      match.plannedPath && match.plannedPath.length >= 2
-        ? match.plannedPath
-        : [offer.origin, request.origin, request.destination, offer.destination];
-
-    const driverUserIdNum = Number(offer.userId);
-    const riderUserIdNum = Number(request.userId);
-
-    if (!resolvedTripId && Number.isInteger(driverUserIdNum) && driverUserIdNum > 0) {
-      const created = await this.createCoreCarpoolTrip(driverUserIdNum, path);
-      if (created) {
-        resolvedTripId = created;
-        offer.tripId = created;
-      }
-    }
-
-    match.status = 'confirmed';
-    match.tripId = resolvedTripId;
-    match.tripStatus = offer.tripStatus || 'scheduled';
-    offer.plannedPath = path;
-    this.confirmedMatches.set(pairKey, match);
-
-    // Decrement offer available seats
-    const needed = request.seatsNeeded ?? 1;
-    if (typeof offer.seatsAvailable === 'number') {
-      offer.seatsAvailable = Math.max(0, offer.seatsAvailable - needed);
-    }
-
-    let routeBoundaryPublished = false;
-    if (!resolvedTripId || !Number.isInteger(resolvedTripId) || resolvedTripId <= 0) {
-      return { match, tripId: resolvedTripId, routeBoundaryPublished: false };
-    }
-
-    if (process.env.NODE_ENV === 'test') {
-      return { match, tripId: resolvedTripId, routeBoundaryPublished: true };
-    }
-
-    const wktCoords = path.map((pt) => `${pt.lng} ${pt.lat}`).join(', ');
-    const lineStringWkt = `LINESTRING(${wktCoords})`;
-
-    try {
-      // Ensure driver & passenger are registered in core.trip_participants for Safety WebSocket room auth
-      if (Number.isInteger(driverUserIdNum) && driverUserIdNum > 0) {
-        await pool.query(
-          `INSERT INTO core.trip_participants (trip_id, user_id, role)
-           VALUES ($1, $2, 'driver')
-           ON CONFLICT (trip_id, user_id) DO NOTHING`,
-          [resolvedTripId, driverUserIdNum]
-        );
-      }
-      if (Number.isInteger(riderUserIdNum) && riderUserIdNum > 0) {
-        await pool.query(
-          `INSERT INTO core.trip_participants (trip_id, user_id, role)
-           VALUES ($1, $2, 'rider')
-           ON CONFLICT (trip_id, user_id) DO NOTHING`,
-          [resolvedTripId, riderUserIdNum]
-        );
-      }
-
-      // Persist updated seats & trip_id on ride_offers
-      if (offer.dbId) {
-        await pool.query(
-          `UPDATE ride_offers
-           SET seats_available = $1, trip_id = COALESCE(trip_id, $2)
-           WHERE id = $3`,
-          [offer.seatsAvailable ?? 0, resolvedTripId, offer.dbId]
-        );
-      }
-
-      // Persist confirmed match row
-      if (offer.dbId && request.dbId) {
-        await pool.query(
-          `INSERT INTO matches (
-             offer_id, request_id, trip_id, overlap_pct, detour_added_m,
-             direct_distance_m, co2_saved_kg, status
-           )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, 'confirmed')
-           ON CONFLICT (offer_id, request_id)
-           DO UPDATE SET status = 'confirmed', trip_id = EXCLUDED.trip_id`,
-          [
-            offer.dbId,
-            request.dbId,
-            resolvedTripId,
-            match.overlapPct,
-            match.detourAddedM,
-            match.directDistanceM,
-            match.co2SavedKg,
-          ]
-        );
-      }
-
-      // Upsert safety.route_boundaries for real-time corridor monitoring & passenger live map
-      await pool.query(
-        `INSERT INTO safety.route_boundaries (trip_id, geom, mild_threshold_m, severe_threshold_m)
-         VALUES ($1, ST_GeomFromText($2, 4326), 250, 1000)
-         ON CONFLICT (trip_id) DO UPDATE SET geom = EXCLUDED.geom`,
-        [resolvedTripId, lineStringWkt]
+  // A request-scoped copy keeps private profile information out of the public ride cache.
+  public async eligibleSnapshot(
+    actor: string,
+    offers = this.getOffers(),
+    requests = this.getRequests(),
+    client?: import('pg').PoolClient
+  ) {
+    const view = new RouteOverlapMatcher(this.detourLimitMeters, this.graph);
+    const users = await profiles(
+      [actor, ...offers.map((o) => o.userId), ...requests.map((r) => r.userId)],
+      client
+    );
+    const company = users.get(actor)?.company;
+    if (!company) throw new EligibilityError();
+    function eligible(ride: RideOffer | RideRequest) {
+      const profile = users.get(ride.userId);
+      return (
+        profile &&
+        profile.company === company &&
+        (!(profile.restricted || ride.womenOnly) || profile.eligible)
       );
-      routeBoundaryPublished = true;
-    } catch {
-      // Standalone mode: DB may not be active
     }
+    for (const o of offers)
+      if (eligible(o)) view.addOffer({ ...o, womenOnly: o.womenOnly || users.get(o.userId)?.restricted });
+    for (const r of requests)
+      if (eligible(r)) view.addRequest({ ...r, womenOnly: r.womenOnly || users.get(r.userId)?.restricted });
+    view.confirmedMatches = new Map([...this.confirmedMatches].filter(([, m]) =>
+      view.offers.has(m.offerId) && view.requests.has(m.requestId)));
+    return view;
+  }
 
-    return { match, tripId: resolvedTripId, routeBoundaryPublished };
+  public async confirmMatch(offerId: string, requestId: string, tripId: number | undefined, actor: string) {
+    const offer = this.offers.get(offerId),
+      request = this.requests.get(requestId);
+    if (!offer || !request || ![offer.userId, request.userId].includes(actor)) return null;
+    const db = await pool.connect();
+    try {
+      await db.query('BEGIN');
+      const view = await this.eligibleSnapshot(actor, [offer], [request], db);
+      const o = view.getOfferById(offerId),
+        r = view.getRequestById(requestId);
+      if (!o || !r) throw new EligibilityError();
+      const existing = this.confirmedMatches.get(`${offerId}:${requestId}`);
+      if (existing) {
+        await db.query('COMMIT');
+        return { match: existing, tripId: existing.tripId, routeBoundaryPublished: true };
+      }
+      const offerKey = String(offer.dbId ?? offerId.replace('offer-db-', '')),
+        requestKey = String(request.dbId ?? requestId.replace('request-db-', ''));
+      tripId = offer.tripId ?? tripId;
+      const {
+        rows: [capacity],
+      } = await db.query('SELECT seats_available FROM ride_offers WHERE id=$1 FOR UPDATE', [offerKey]);
+      if (
+        !capacity ||
+        (await db.query("SELECT FROM matches WHERE request_id=$1 AND status='confirmed'", [requestKey]))
+          .rowCount
+      )
+        throw new EligibilityError();
+      o.seatsAvailable = capacity.seats_available;
+      const match = view.evaluateMatch(o, r);
+      if (!match) throw new EligibilityError();
+      // Never let a client overwrite another driver's corridor.
+      const {
+        rows: [trip],
+      } = tripId
+        ? await db.query(
+            `SELECT t.id FROM core.trips t JOIN core.users u ON u.id=t.driver_user_id
+        WHERE t.id=$1 AND t.kind='carpool' AND t.driver_user_id=$2 AND t.company_id=u.company_id AND t.status IN ('scheduled','boarding') FOR UPDATE`,
+            [tripId, o.userId]
+          )
+        : await db.query(
+            "INSERT INTO core.trips(kind,company_id,driver_user_id) SELECT 'carpool',company_id,id FROM core.users WHERE id=$1 RETURNING id",
+            [o.userId]
+          );
+      if (!trip) throw new EligibilityError();
+      const path = match.plannedPath?.length ? match.plannedPath : [o.origin, r.destination];
+      await db.query(
+        `INSERT INTO safety.route_boundaries(trip_id,geom) VALUES($1,ST_SetSRID(ST_GeomFromGeoJSON($2::text),4326))
+       ON CONFLICT(trip_id) DO UPDATE SET geom=excluded.geom,detector_state=NULL`,
+        [trip.id, JSON.stringify({ type: 'LineString', coordinates: path.map((p) => [p.lng, p.lat]) })]
+      );
+      await db.query(
+        "INSERT INTO core.trip_participants(trip_id,user_id,role) VALUES($1,$2,'driver'),($1,$3,'rider') ON CONFLICT DO NOTHING",
+        [trip.id, o.userId, r.userId]
+      );
+      await db.query(
+        "INSERT INTO matches(offer_id,request_id,overlap_pct,detour_added_m,trip_id,direct_distance_m,co2_saved_kg,status) VALUES($1,$2,$3,$4,$5,$6,$7,'confirmed')",
+        [offerKey, requestKey, match.overlapPct, match.detourAddedM, trip.id, match.directDistanceM, match.co2SavedKg]
+      );
+      const left = capacity.seats_available - (r.seatsNeeded ?? 1);
+      await db.query('UPDATE ride_offers SET seats_available=$2,trip_id=$3 WHERE id=$1', [offerKey, left, trip.id]);
+      await db.query('COMMIT');
+      offer.seatsAvailable = left;
+      offer.tripId = Number(trip.id);
+      offer.plannedPath = path;
+      match.status = 'confirmed';
+      match.tripId = Number(trip.id);
+      match.tripStatus = offer.tripStatus || 'scheduled';
+      this.confirmedMatches.set(`${offerId}:${requestId}`, match);
+      return { match, tripId: Number(trip.id), routeBoundaryPublished: true };
+    } catch (err) {
+      await db.query('ROLLBACK');
+      if (err instanceof EligibilityError) return null;
+      throw err;
+    } finally {
+      db.release();
+    }
   }
 
   /**
@@ -1138,23 +1077,18 @@ export class RouteOverlapMatcher {
       planned_start?: string;
     } | null = null;
 
-    if (process.env.NODE_ENV !== 'test') {
-      try {
-        const tRes = await pool.query(
-          `SELECT ct.id, ct.kind, ct.driver_user_id, ct.status, ct.planned_start,
-                  COALESCE(u.full_name, 'Carpool Host') AS driver_name
-           FROM core.trips ct
-           LEFT JOIN core.users u ON u.id = ct.driver_user_id
-           WHERE ct.id = $1 AND ct.kind = 'carpool'`,
-          [tripId]
-        );
-        if (tRes.rows.length > 0) {
-          dbTrip = tRes.rows[0];
-        }
-      } catch {
-        // ignore offline DB
-      }
+    const tRes = await pool.query(
+      `SELECT ct.id, ct.kind, ct.driver_user_id, ct.status, ct.planned_start,
+              COALESCE(u.full_name, 'Carpool Host') AS driver_name
+       FROM core.trips ct
+       LEFT JOIN core.users u ON u.id = ct.driver_user_id
+       WHERE ct.id = $1 AND ct.kind = 'carpool'`,
+      [tripId]
+    );
+    if (tRes.rows.length > 0) {
+      dbTrip = tRes.rows[0];
     }
+
 
     if (!offer && !dbTrip) {
       return null;
@@ -1260,25 +1194,11 @@ export class RouteOverlapMatcher {
     const offer = Array.from(this.offers.values()).find((o) => o.tripId === tripId);
     let ownerUserId = offer ? Number(offer.userId) : 0;
 
-    if (process.env.NODE_ENV !== 'test') {
-      try {
-        const res = await pool.query(
-          `SELECT id, driver_user_id, status FROM core.trips WHERE id = $1`,
-          [tripId]
-        );
-        if (res.rows.length > 0 && res.rows[0].driver_user_id) {
-          ownerUserId = Number(res.rows[0].driver_user_id);
-        } else if (!offer) {
-          return { ok: false, status: 404, message: 'Carpool trip not found' };
-        }
-      } catch {
-        if (!offer) {
-          return { ok: false, status: 404, message: 'Carpool trip not found' };
-        }
-      }
-    } else if (!offer) {
-      return { ok: false, status: 404, message: 'Carpool trip not found' };
-    }
+    const res = await pool.query(
+      "SELECT id, driver_user_id, status FROM core.trips WHERE id=$1 AND kind='carpool'", [tripId]
+    );
+    if (!res.rows.length) return { ok: false, status: 404, message: 'Carpool trip not found' };
+    ownerUserId = Number(res.rows[0].driver_user_id);
 
     if (actorRole !== 'admin' && ownerUserId !== Number(actorUserId)) {
       return {
@@ -1288,23 +1208,18 @@ export class RouteOverlapMatcher {
       };
     }
 
-    if (process.env.NODE_ENV !== 'test') {
-      try {
-        await pool.query(
-          `UPDATE core.trips
-           SET status = $1::text,
-               started_at = CASE WHEN $1::text = 'in_progress' AND started_at IS NULL THEN now() ELSE started_at END,
-               ended_at = CASE WHEN $1::text = 'completed' THEN now() ELSE ended_at END
-           WHERE id = $2`,
-          [nextStatus, tripId]
-        );
-        if (nextStatus === 'completed' && offer?.dbId) {
-          await pool.query(`UPDATE ride_offers SET status = 'completed' WHERE id = $1`, [offer.dbId]);
-        }
-      } catch {
-        // offline fallback
-      }
+    await pool.query(
+      `UPDATE core.trips
+       SET status = $1::text,
+           started_at = CASE WHEN $1::text = 'in_progress' AND started_at IS NULL THEN now() ELSE started_at END,
+           ended_at = CASE WHEN $1::text = 'completed' THEN now() ELSE ended_at END
+       WHERE id = $2`,
+      [nextStatus, tripId]
+    );
+    if (nextStatus === 'completed' && offer?.dbId) {
+      await pool.query(`UPDATE ride_offers SET status = 'completed' WHERE id = $1`, [offer.dbId]);
     }
+
 
     if (offer) {
       offer.tripStatus = nextStatus;

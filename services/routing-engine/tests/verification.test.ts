@@ -1,3 +1,4 @@
+import { pool } from '../src/graph/db.js';
 import request from 'supertest';
 import { RoadGraph } from '../src/graph/graph.js';
 import { seedColomboNetworkIntoGraph } from '../src/graph/seedColombo.js';
@@ -10,7 +11,7 @@ describe('Corporate email verification gate on carpool routes', () => {
   const app = createServer(graph);
 
   const unverified = signTestJwt({ userId: 77, email: 'emp77@syscolabs.com', corporateVerified: false });
-  const verified = signTestJwt({ userId: 78, email: 'emp78@syscolabs.com' });
+  const verified = signTestJwt({ userId: 5, email: 'emp1@syscolabs.com' });
 
   const ride = {
     type: 'request',
@@ -34,7 +35,7 @@ describe('Corporate email verification gate on carpool routes', () => {
 
   test('verified account can publish and list rides', async () => {
     const create = await request(app).post('/rides').set('Authorization', `Bearer ${verified}`).send(ride);
-    expect(create.status).not.toBe(403);
+    expect(create.status).toBe(201);
 
     const list = await request(app).get('/rides').set('Authorization', `Bearer ${verified}`);
     expect(list.status).toBe(200);
@@ -48,3 +49,5 @@ describe('Corporate email verification gate on carpool routes', () => {
     expect(res.status).not.toBe(403);
   });
 });
+
+afterAll(async () => { await pool.end(); });

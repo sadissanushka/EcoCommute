@@ -1,6 +1,7 @@
+import { useSafetyPreference } from '../components/SafetyPreferences';
 import React, { useState, useEffect, useMemo } from 'react';
 import { SavedPlaceCoord, User } from '../types';
-import { authApi, routingApi } from '../api/client';
+import { safetyApi, authApi, routingApi } from '../api/client';
 import { SharedRouteMap, MapCoordinate, SharedMapMarker } from '../components/SharedRouteMap';
 import {
   acquireCurrentGpsPosition,
@@ -82,7 +83,11 @@ export const CommutePreferences: React.FC<CommutePreferencesProps> = ({
   const [proximityRadiusM, setProximityRadiusM] = useState<number>(
     user?.preferences?.proximityRadiusM || 500
   );
+  const safetyPreference = useSafetyPreference();
   const [womenOnly, setWomenOnly] = useState<boolean>(Boolean(user?.preferences?.womenOnly));
+  useEffect(() => {
+    if (safetyPreference.data) setWomenOnly(safetyPreference.data.womenOnly);
+  }, [safetyPreference.data]);
 
   const [saving, setSaving] = useState(false);
   const [toastMessage, setToastMessage] = useState<{ text: string; isError?: boolean } | null>(
@@ -112,7 +117,6 @@ export const CommutePreferences: React.FC<CommutePreferencesProps> = ({
       if (typeof user.preferences.proximityRadiusM === 'number') {
         setProximityRadiusM(user.preferences.proximityRadiusM);
       }
-      setWomenOnly(Boolean(user.preferences.womenOnly));
     }
   }, [user]);
 
@@ -278,6 +282,7 @@ export const CommutePreferences: React.FC<CommutePreferencesProps> = ({
 
       const activeDays = selectedDays.length > 0 ? selectedDays : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
 
+      const safety = await safetyApi.preferences(womenOnly);
       const updatedUser = await authApi.updateMe({
         preferences: {
           homeAddress: resolvedHomeName,
@@ -292,7 +297,7 @@ export const CommutePreferences: React.FC<CommutePreferencesProps> = ({
           defaultVehicle: defaultVehicle.trim(),
           proximityAlerts,
           proximityRadiusM,
-          womenOnly,
+          womenOnly: safety.womenOnly,
         },
       });
 
@@ -769,6 +774,7 @@ export const CommutePreferences: React.FC<CommutePreferencesProps> = ({
               type="button"
               role="switch"
               aria-checked={womenOnly}
+              disabled={safetyPreference.busy || !safetyPreference.data || (!safetyPreference.data.eligible && !womenOnly)}
               onClick={() => setWomenOnly(!womenOnly)}
               className={`w-12 h-7 rounded-full relative transition-colors cursor-pointer shrink-0 ${
                 womenOnly ? 'bg-primary' : 'bg-surface-container-highest'
@@ -784,11 +790,12 @@ export const CommutePreferences: React.FC<CommutePreferencesProps> = ({
         </div>
       </div>
 
+      {safetyPreference.feedback}
       {/* Save Action */}
       <div className="pt-1">
         <button
           type="button"
-          disabled={saving}
+          disabled={saving || safetyPreference.busy || !safetyPreference.data}
           onClick={handleSave}
           className="w-full h-12 bg-primary hover:bg-primary-container text-on-primary rounded-full text-sm font-semibold flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer disabled:opacity-60"
         >

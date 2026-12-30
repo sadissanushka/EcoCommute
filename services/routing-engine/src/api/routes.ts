@@ -1,3 +1,4 @@
+import { EligibilityError } from '../matching/eligibility.js';
 import crypto from 'crypto';
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
@@ -229,7 +230,13 @@ export function createRouter(graph: RoadGraph): Router {
   });
 
   // 3. /rides endpoint — Create & List Ride Offers and Requests (Step 3.4)
+  function matchingError(res: Response, error: unknown) {
+    if (error instanceof EligibilityError)
+      return res.status(403).json({ error: 'Check account eligibility for this ride.' });
+    return res.status(503).json({ error: 'Matching unavailable. Please retry.' });
+  }
   router.post('/rides', requireAuth, requireVerified, async (req: Request, res: Response) => {
+    try {
     const parseResult = RideOfferSchema.safeParse(req.body);
     if (!parseResult.success) {
       res.status(400).json({ error: 'Invalid ride submission', details: parseResult.error.format() });
@@ -274,15 +281,18 @@ export function createRouter(graph: RoadGraph): Router {
       });
       res.status(201).json({ message: 'Ride request published successfully', data: request });
     }
+    } catch (error) { matchingError(res, error); }
   });
 
   router.get('/rides', requireAuth, requireVerified, async (req: Request, res: Response) => {
+    try {
     await matcher.syncTripStatusesFromDb();
     const uid = String(req.user!.userId);
-    const publicOffers = matcher.getPublicOffers();
-    const publicRequests = matcher.getPublicRequests();
+    const view = await matcher.eligibleSnapshot(String(req.user!.userId));
+    const publicOffers = view.getPublicOffers();
+    const publicRequests = view.getPublicRequests();
     const myOffers = publicOffers.filter((o) => String(o.userId) === uid);
-    const myMatches = matcher.getConfirmedMatchesForUser(uid);
+    const myMatches = view.getConfirmedMatchesForUser(uid);
 
     res.json({
       offers: publicOffers,
@@ -290,12 +300,15 @@ export function createRouter(graph: RoadGraph): Router {
       myOffers,
       myMatches,
     });
+    } catch (error) { matchingError(res, error); }
   });
 
   // 3b. Direct 1-click Join on a Published Carpool Offer
   router.post('/rides/:offerId/join', requireAuth, requireVerified, async (req: Request, res: Response) => {
+    try {
     const { offerId } = req.params;
-    const offer = matcher.getOfferById(offerId);
+    const view = await matcher.eligibleSnapshot(String(req.user!.userId));
+    const offer = view.getOfferById(offerId);
     if (!offer) {
       res.status(404).json({ error: { code: 'OFFER_NOT_FOUND', message: 'Published ride offer not found' } });
       return;
@@ -354,7 +367,7 @@ export function createRouter(graph: RoadGraph): Router {
       seatsNeeded: data.seats,
     });
 
-    const confirmed = await matcher.confirmMatch(offer.id, requestObj.id);
+    const confirmed = await matcher.confirmMatch(offer.id, requestObj.id, offer.tripId, authenticatedUserId);
     if (!confirmed) {
       res.status(422).json({
         error: {
@@ -374,24 +387,34 @@ export function createRouter(graph: RoadGraph): Router {
       tripId: confirmed.tripId,
       routeBoundaryPublished: confirmed.routeBoundaryPublished,
     });
+    } catch (error) { matchingError(res, error); }
   });
 
   // 3c. Carpool Trip Details & Lifecycle Status Transition (Start Ride / Complete Ride)
   router.get('/rides/trips/:tripId', requireAuth, requireVerified, async (req: Request, res: Response) => {
+    try {
     const tripId = parseInt(req.params.tripId, 10);
     if (!Number.isInteger(tripId) || tripId <= 0) {
       res.status(400).json({ error: { code: 'INVALID_TRIP_ID', message: 'Valid integer tripId is required' } });
       return;
     }
+    const access = await pool.query(`SELECT 1 FROM core.trips t JOIN core.users u ON u.id=$2
+      AND u.company_id=t.company_id AND u.corporate_verified
+      WHERE t.id=$1 AND t.kind='carpool' AND (u.role='admin' OR t.driver_user_id=u.id
+      OR EXISTS(SELECT FROM core.trip_participants WHERE trip_id=t.id AND user_id=u.id))`,
+      [tripId, req.user!.userId]);
+    if (!access.rowCount) return res.sendStatus(404);
     const details = await matcher.getCarpoolTripDetails(tripId);
     if (!details) {
       res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Carpool trip not found' } });
       return;
     }
     res.status(200).json({ trip: details });
+    } catch (error) { matchingError(res, error); }
   });
 
   router.patch('/rides/trips/:tripId/status', requireAuth, requireVerified, async (req: Request, res: Response) => {
+    try {
     const tripId = parseInt(req.params.tripId, 10);
     if (!Number.isInteger(tripId) || tripId <= 0) {
       res.status(400).json({ error: { code: 'INVALID_TRIP_ID', message: 'Valid integer tripId is required' } });
@@ -403,6 +426,11 @@ export function createRouter(graph: RoadGraph): Router {
       return;
     }
 
+    const access = await pool.query(`SELECT 1 FROM core.trips t JOIN core.users u ON u.id=$2
+      AND u.company_id=t.company_id AND u.corporate_verified
+      WHERE t.id=$1 AND t.kind='carpool' AND (u.role='admin' OR t.driver_user_id=u.id)`,
+      [tripId, req.user!.userId]);
+    if (!access.rowCount) return res.sendStatus(403);
     const result = await matcher.updateCarpoolTripStatus(
       tripId,
       Number(req.user!.userId),
@@ -417,131 +445,156 @@ export function createRouter(graph: RoadGraph): Router {
       message: `Carpool ride is now ${result.trip.status.replace('_', ' ')}`,
       trip: result.trip,
     });
+    } catch (error) { matchingError(res, error); }
   });
 
   // 4. /matches endpoint — Ranked Candidate Matches with Detour Limit (Step 3.3 & 3.4)
-  router.get('/matches', requireAuth, requireVerified, computeRateLimiter, async (req: Request, res: Response) => {
-    await matcher.syncTripStatusesFromDb();
-    const { requestId, offerId, rideId, greedy, mine } = req.query;
-    const targetRideId = (rideId || requestId) as string | undefined;
+  router.get(
+    '/matches',
+    requireAuth,
+    requireVerified,
+    computeRateLimiter,
+    async (req: Request, res: Response) => {
+      try {
+        const actor = String(req.user!.userId);
+        const view = await matcher.eligibleSnapshot(actor);
+        const { requestId, offerId, rideId, greedy } = req.query;
+        const targetRideId = (rideId || requestId) as string | undefined;
 
-    if (targetRideId) {
-      const asRequest = matcher.findMatchesForRequest(targetRideId);
-      if (asRequest.length > 0 || matcher.getRequestById(targetRideId)) {
+        const target = targetRideId || (offerId as string);
+        if (target && (view.getOfferById(target) ?? view.getRequestById(target))?.userId !== actor)
+          return res.sendStatus(403);
+        const mine = (m: { offerId: string; requestId: string }) =>
+          view.getOfferById(m.offerId)?.userId === actor ||
+          view.getRequestById(m.requestId)?.userId === actor;
+        if (targetRideId) {
+          const asRequest = view.findMatchesForRequest(targetRideId);
+          if (asRequest.length > 0 || view.getRequestById(targetRideId)) {
+            res.json({
+              requestId: targetRideId,
+              matchesCount: asRequest.length,
+              matches: asRequest,
+            });
+            return;
+          }
+          const asOffer = view.findMatchesForOffer(targetRideId);
+          res.json({
+            offerId: targetRideId,
+            matchesCount: asOffer.length,
+            matches: asOffer,
+          });
+          return;
+        }
+
+        if (offerId) {
+          const matches = view.findMatchesForOffer(offerId as string);
+          res.json({
+            offerId,
+            matchesCount: matches.length,
+            matches,
+          });
+          return;
+        }
+
+        if (greedy === 'true') {
+          const selected = view.greedySelectAllMatches().filter(mine);
+          res.json({
+            strategy: 'greedy-overlap-selection',
+            matchesCount: selected.length,
+            matches: selected,
+          });
+          return;
+        }
+
+        if (req.query.mine === 'true') {
+          const confirmed = view.getConfirmedMatchesForUser(actor);
+          const candidates = view.getRequests().filter(r => r.userId === actor)
+            .flatMap(r => view.findMatchesForRequest(r.id));
+          const unique = new Map([...confirmed, ...candidates].map(m => [`${m.offerId}:${m.requestId}`, m]));
+          return res.json({ matches: [...unique.values()], matchesCount: unique.size });
+        }
+        // Default: Return matches for all active requests
+        const allMatches = view
+          .getRequests()
+          .flatMap((r) => view.findMatchesForRequest(r.id))
+          .filter(mine);
         res.json({
-          requestId: targetRideId,
-          matchesCount: asRequest.length,
-          matches: asRequest,
+          matchesCount: allMatches.length,
+          matches: allMatches,
+        });
+      } catch (error) {
+        matchingError(res, error);
+      }
+    }
+  );
+
+  router.post('/matches', requireAuth, requireVerified, async (req: Request, res: Response) => {
+    try {
+      const parseResult = EvaluateMatchSchema.safeParse(req.body);
+      if (!parseResult.success) {
+        res
+          .status(400)
+          .json({
+            error: 'Invalid offer/request match evaluation payload',
+            details: parseResult.error.format(),
+          });
+        return;
+      }
+
+      const { offer, request } = parseResult.data;
+      const actor = String(req.user!.userId);
+      if (![offer.userId, request.userId].includes(actor)) return res.sendStatus(403);
+      const view = await matcher.eligibleSnapshot(actor, [offer], [request]);
+      const evaluation = view.findMatchesForRequest(request.id)[0];
+      if (!evaluation) {
+        res.status(200).json({
+          matched: false,
+          reason: 'Detour threshold exceeded (> 2,500m) or incompatible gender preference filter',
         });
         return;
       }
-      const asOffer = matcher.findMatchesForOffer(targetRideId);
+
       res.json({
-        offerId: targetRideId,
-        matchesCount: asOffer.length,
-        matches: asOffer,
+        matched: true,
+        match: evaluation,
       });
-      return;
+    } catch (error) {
+      matchingError(res, error);
     }
-
-    if (offerId) {
-      const matches = matcher.findMatchesForOffer(offerId as string);
-      res.json({
-        offerId,
-        matchesCount: matches.length,
-        matches,
-      });
-      return;
-    }
-
-    if (greedy === 'true') {
-      const selected = matcher.greedySelectAllMatches();
-      res.json({
-        strategy: 'greedy-overlap-selection',
-        matchesCount: selected.length,
-        matches: selected,
-      });
-      return;
-    }
-
-    if (mine === 'true') {
-      const uid = String(req.user!.userId);
-      const userRequests = matcher.getRequests().filter((r) => String(r.userId) === uid);
-      const latestReq = userRequests[userRequests.length - 1];
-      const candidateMatches = latestReq
-        ? matcher.findMatchesForRequest(latestReq.id).filter((m) => String(m.driverUserId) !== uid)
-        : [];
-      const confirmedForUser = matcher.getConfirmedMatchesForUser(uid);
-      const mergedMap = new Map<string, any>();
-      for (const m of confirmedForUser) {
-        mergedMap.set(`${m.offerId}:${m.requestId}`, m);
-      }
-      for (const m of candidateMatches) {
-        const key = `${m.offerId}:${m.requestId}`;
-        if (!mergedMap.has(key)) mergedMap.set(key, m);
-      }
-      const merged = Array.from(mergedMap.values());
-      res.json({
-        matchesCount: merged.length,
-        matches: merged,
-      });
-      return;
-    }
-
-    // Default: Return matches for all active requests
-    const allMatches = matcher.getRequests().flatMap((r) => matcher.findMatchesForRequest(r.id));
-    res.json({
-      matchesCount: allMatches.length,
-      matches: allMatches,
-    });
-  });
-
-  router.post('/matches', requireAuth, requireVerified, (req: Request, res: Response) => {
-    const parseResult = EvaluateMatchSchema.safeParse(req.body);
-    if (!parseResult.success) {
-      res.status(400).json({ error: 'Invalid offer/request match evaluation payload', details: parseResult.error.format() });
-      return;
-    }
-
-    const { offer, request } = parseResult.data;
-    const evaluation = matcher.evaluateMatch(offer, request);
-    if (!evaluation) {
-      res.status(200).json({
-        matched: false,
-        reason: 'Detour threshold exceeded (> 2,500m) or incompatible gender preference filter',
-      });
-      return;
-    }
-
-    res.json({
-      matched: true,
-      match: evaluation,
-    });
   });
 
   // 4b. Confirm match & publish route_boundaries to Module 4 Safety (Contract C2)
   router.post('/matches/confirm', requireAuth, requireVerified, async (req: Request, res: Response) => {
-    const parseResult = ConfirmMatchSchema.safeParse(req.body);
-    if (!parseResult.success) {
-      res.status(400).json({ error: 'offerId, requestId, and integer tripId are required to confirm a match', details: parseResult.error.format() });
-      return;
-    }
+    try {
+      const parseResult = ConfirmMatchSchema.safeParse(req.body);
+      if (!parseResult.success) {
+        res
+          .status(400)
+          .json({
+            error: 'Provide offerId, requestId and optionally a scheduled carpool tripId',
+            details: parseResult.error.format(),
+          });
+        return;
+      }
 
-    const { offerId, requestId, tripId } = parseResult.data;
-    const result = await matcher.confirmMatch(offerId, requestId, tripId);
-    if (!result) {
-      res.status(404).json({
-        error: 'Could not confirm match: offer/request not found or constraints violated',
+      const { offerId, requestId, tripId } = parseResult.data;
+      const result = await matcher.confirmMatch(offerId, requestId, tripId, String(req.user!.userId));
+      if (!result) {
+        res.status(404).json({
+          error: 'Could not confirm match: offer/request not found or constraints violated',
+        });
+        return;
+      }
+
+      res.status(200).json({
+        message: 'Match confirmed and planned route boundary published for Module 4 anomaly monitoring',
+        match: result.match,
+        tripId: result.tripId,
+        routeBoundaryPublished: result.routeBoundaryPublished,
       });
-      return;
+    } catch (error) {
+      matchingError(res, error);
     }
-
-    res.status(200).json({
-      message: 'Match confirmed and planned route boundary published for Module 4 anomaly monitoring',
-      match: result.match,
-      tripId: result.tripId,
-      routeBoundaryPublished: result.routeBoundaryPublished,
-    });
   });
 
   // 5. /multi-stop/order endpoint — NN + 2-opt Tour Optimization (Step 3.1 & 3.2)

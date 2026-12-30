@@ -1,3 +1,4 @@
+import { useSafetyPreference } from '../components/SafetyPreferences';
 import React, { useState, useEffect, useMemo } from 'react';
 import { getCachedUser, routingApi } from '../api/client';
 import { User } from '../types';
@@ -50,7 +51,8 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
   const [availableSeats, setAvailableSeats] = useState(3);
   const [fuelType, setFuelType] = useState<PowertrainType>('HYBRID');
   const [vehicle, setVehicle] = useState(() => activeUser?.preferences?.defaultVehicle || '');
-  const [womenOnly, setWomenOnly] = useState(() => commutePlan.womenOnly);
+  const preference = useSafetyPreference(isOpen);
+  const { womenOnly } = preference;
 
   const [locatingField, setLocatingField] = useState<'origin' | 'destination' | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -99,7 +101,6 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
 
     setDepartureDate(commutePlan.nextDateIso);
     setDepartureTime(commutePlan.targetTime24);
-    setWomenOnly(commutePlan.womenOnly);
     if (activeUser?.preferences?.defaultVehicle && !vehicle) {
       setVehicle(activeUser.preferences.defaultVehicle);
     }
@@ -238,6 +239,7 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (preference.blocked) return;
     setErrorMsg(null);
     setSuccessMsg(null);
 
@@ -292,7 +294,6 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
       setSubmitting(true);
       const res = await routingApi.publishRide({
         type: 'offer',
-        userId: String(cachedUser.id),
         userName: cachedUser.fullName,
         originName: finalOriginName || `${finalOrigin.lat.toFixed(4)}, ${finalOrigin.lng.toFixed(4)}`,
         destinationName: finalDestName || `${finalDest.lat.toFixed(4)}, ${finalDest.lng.toFixed(4)}`,
@@ -618,17 +619,7 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
               />
             </div>
 
-            <label className="flex items-center gap-2 cursor-pointer pt-2 border-t border-outline-variant/20">
-              <input
-                type="checkbox"
-                checked={womenOnly}
-                onChange={(e) => setWomenOnly(e.target.checked)}
-                className="w-4 h-4 accent-primary rounded cursor-pointer"
-              />
-              <span className="text-xs font-medium text-on-surface">
-                Women-Only Commute Match
-              </span>
-            </label>
+            {preference.rideControl}
           </div>
 
           <RideCarbonSplitCard
@@ -649,7 +640,7 @@ export const PublishRideModal: React.FC<PublishRideModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || preference.blocked}
               className="px-5 py-2.5 bg-primary hover:bg-primary-container text-on-primary text-xs font-bold rounded-xl shadow-sm transition cursor-pointer disabled:opacity-60"
             >
               {submitting ? 'Publishing...' : 'Publish Offer'}

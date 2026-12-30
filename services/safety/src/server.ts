@@ -3,15 +3,24 @@ import cors from 'cors';
 import helmet from 'helmet';
 import http from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
-import url from 'url';
 import { config } from './config';
 import { healthRouter } from './routes/health';
-import { ticketRouter, redeemTicket, verifyJwtToken, isCorporateVerified } from './routes/ticket';
+import {
+  currentAdmin,
+  ticketRouter,
+  redeemTicket,
+  verifyJwtToken,
+  isCorporateVerified,
+} from './routes/ticket';
 import { otpRouter } from './routes/otp';
 import { sosRouter } from './routes/sos';
 import { AuthUser } from './types';
 import { handleWebSocketMessage } from './websocket/handler';
 import { roomManager } from './websocket/rooms';
+import { trackingRouter } from './routes/tracking';
+import { preferencesRouter } from './routes/preferences';
+import { monitoringRouter } from './routes/monitoring';
+import { ConnectedSocket as AuthenticatedSocket } from './websocket/rooms';
 
 export const app = express();
 
@@ -20,7 +29,10 @@ const rawCorsOrigin = process.env.CORS_ORIGIN;
 const corsOrigin =
   !rawCorsOrigin || rawCorsOrigin === '*'
     ? '*'
-    : rawCorsOrigin.split(',').map((o) => o.trim()).filter(Boolean);
+    : rawCorsOrigin
+        .split(',')
+        .map((o) => o.trim())
+        .filter(Boolean);
 app.use(cors({ origin: corsOrigin }));
 app.use(express.json());
 app.use(express.static('public'));
@@ -33,72 +45,25 @@ app.use('/otp', otpRouter);
 app.use('/safety/sos', sosRouter);
 app.use('/sos', sosRouter);
 
-app.get('/safety/corridor/:tripId', async (req, res) => {
-  try {
-    const tripId = parseInt(req.params.tripId, 10);
-    if (!Number.isInteger(tripId) || tripId <= 0) {
-      return res.status(400).json({ error: 'INVALID_TRIP_ID', message: 'Trip ID must be a positive integer' });
-    }
-    const { loadRouteBoundary } = await import('./websocket/handler');
-    const coords = await loadRouteBoundary(tripId);
-    res.json({ tripId, coordinates: coords.map(([lng, lat]) => ({ lat, lng })) });
-  } catch (err: any) {
-    res.status(500).json({
-      error: config.nodeEnv === 'production' ? 'Failed to fetch route corridor' : err.message,
-    });
-  }
-});
-
-app.get('/safety/latest/:tripId', async (req, res) => {
-  try {
-    const tripId = parseInt(req.params.tripId, 10);
-    if (!Number.isInteger(tripId) || tripId <= 0) {
-      return res.status(400).json({ error: 'INVALID_TRIP_ID', message: 'Trip ID must be a positive integer' });
-    }
-    const { loadLatestTripTelemetry } = await import('./websocket/handler');
-    const snapshot = await loadLatestTripTelemetry(tripId);
-    res.json({
-      tripId,
-      status: snapshot.tripStatus,
-      lastLocation: snapshot.lastLocation,
-    });
-  } catch (err: any) {
-    res.status(500).json({
-      error: config.nodeEnv === 'production' ? 'Failed to fetch latest trip telemetry' : err.message,
-    });
-  }
-});
+app.use('/safety', trackingRouter);
+app.use('/safety', preferencesRouter);
+app.use('/safety/admin', monitoringRouter);
 
 export const server = http.createServer(app);
 
 // RFC 6455 WebSocket Server
 export const wss = new WebSocketServer({ noServer: true });
 
-// Sockets and Room Tracking
-interface AuthenticatedSocket extends WebSocket {
-  isAlive: boolean;
-  user: AuthUser;
-  rooms: Set<string>;
-  messageCount: number;
-  lastMessageReset: number;
-}
-
-export const rooms = new Map<string, Set<AuthenticatedSocket>>();
-
-export function broadcastToRoom(room: string, payload: any, excludeSocket?: WebSocket) {
-  const sockets = rooms.get(room);
-  if (!sockets) return;
-  const msg = JSON.stringify(payload);
-  for (const client of sockets) {
-    if (client !== excludeSocket && client.readyState === WebSocket.OPEN) {
-      client.send(msg);
-    }
-  }
-}
-
 // Handshake verification during HTTP Upgrade
-server.on('upgrade', (request, socket, head) => {
-  const parsedUrl = url.parse(request.url || '', true);
+server.on('upgrade', async (request, socket, head) => {
+  socket.on('error', () => socket.destroy());
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(request.url || '/', 'http://safety');
+  } catch {
+    socket.destroy();
+    return;
+  }
   const pathname = parsedUrl.pathname;
 
   if (pathname !== '/ws') {
@@ -110,12 +75,13 @@ server.on('upgrade', (request, socket, head) => {
   let user: AuthUser | null = null;
 
   // 1. Check ticket in query parameter
-  const ticketParam = parsedUrl.query.ticket as string | undefined;
+  const ticketParam = parsedUrl.searchParams.get('ticket');
   if (ticketParam) {
     const ticketData = redeemTicket(ticketParam);
     if (ticketData) {
       user = {
         id: ticketData.userId,
+        sessionExpires: ticketData.sessionExpires,
         email: ticketData.email,
         role: ticketData.role,
         companyId: ticketData.companyId,
@@ -146,7 +112,11 @@ server.on('upgrade', (request, socket, head) => {
   }
 
   // Live GPS rooms are limited to accounts that completed corporate email OTP verification.
-  if (!isCorporateVerified(user)) {
+  if (
+    !isCorporateVerified(user) ||
+    (user.role === 'admin' && !(await currentAdmin(user).catch(() => false))) ||
+    (user.sessionExpires && user.sessionExpires <= Date.now())
+  ) {
     socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
     socket.destroy();
     return;
@@ -168,6 +138,10 @@ server.on('upgrade', (request, socket, head) => {
 wss.on('connection', (ws: AuthenticatedSocket) => {
   // Setup heartbeat ping-pong
   ws.isAlive = true;
+  let queue = Promise.resolve();
+  ws.on('error', () => ws.terminate());
+  if (ws.user.role === 'admin' && ws.user.companyId)
+    roomManager.joinRoom('company-admins:' + ws.user.companyId, ws);
   ws.on('pong', () => {
     ws.isAlive = true;
   });
@@ -175,7 +149,14 @@ wss.on('connection', (ws: AuthenticatedSocket) => {
   ws.on('message', (data: Buffer | string) => {
     // 1. Enforce payload size limit
     if (Buffer.byteLength(data.toString()) > config.maxPayloadBytes) {
-      ws.send(JSON.stringify({ v: 1, type: 'error', code: 'PAYLOAD_TOO_LARGE', message: 'Payload exceeded 2KB limit' }));
+      ws.send(
+        JSON.stringify({
+          v: 1,
+          type: 'error',
+          code: 'PAYLOAD_TOO_LARGE',
+          message: 'Payload exceeded 2KB limit',
+        })
+      );
       return;
     }
 
@@ -187,23 +168,33 @@ wss.on('connection', (ws: AuthenticatedSocket) => {
     }
     ws.messageCount++;
     if (ws.messageCount > config.rateLimitPerSec * 2) {
-      ws.send(JSON.stringify({ v: 1, type: 'error', code: 'RATE_LIMIT_EXCEEDED', message: 'Maximum 2 location reports per second allowed' }));
+      ws.send(
+        JSON.stringify({
+          v: 1,
+          type: 'error',
+          code: 'RATE_LIMIT_EXCEEDED',
+          message: 'Maximum 2 location reports per second allowed',
+        })
+      );
       return;
     }
 
-    handleWebSocketMessage(ws as any, data);
+    queue = queue.then(() => handleWebSocketMessage(ws, data)).catch(() => ws.close(1011));
   });
 
   ws.on('close', () => {
-    roomManager.removeSocketFromAllRooms(ws as any);
+    roomManager.removeSocketFromAllRooms(ws);
   });
 });
-
 
 // Periodic Heartbeat check
 const heartbeatInterval = setInterval(() => {
   for (const client of wss.clients) {
     const authWs = client as AuthenticatedSocket;
+    if (authWs.user.sessionExpires && authWs.user.sessionExpires <= Date.now()) {
+      authWs.close(4401);
+      continue;
+    }
     if (authWs.isAlive === false) {
       authWs.terminate();
       continue;
